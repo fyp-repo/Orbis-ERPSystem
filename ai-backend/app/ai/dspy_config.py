@@ -32,6 +32,7 @@ class DSPyConfigManager:
                 cls._groq_lm = dspy.LM(
                     f"groq/{settings.groq_model}",
                     api_key=settings.groq_api_key,
+                    max_tokens=600,
                     temperature=0.2,
                     timeout=10,
                 )

@@ -18,8 +18,11 @@ Tests:
 import sys
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+import tempfile
 import numpy as np
 import io
+import sqlite3
 import soundfile as sf
 
 # Set path to ai-backend root
@@ -204,7 +207,7 @@ class TestVoicePipeline(unittest.TestCase):
         """Tests that unauthorized user cannot access stock records."""
         res = self.intent.process_query("check stock for sedan", "unauthorized_guest@external.com")
         self.assertEqual(res.get("data", {}).get("error"), "RBAC_RESTRICTED")
-        self.assertIn("Access denied", res["response_text"])
+        self.assertIn("permission", res["response_text"].lower())
 
     # 6. TTS Audio Synthesis
     def test_14_tts_synthesis(self):
@@ -234,7 +237,7 @@ class TestVoicePipeline(unittest.TestCase):
         # Processing stock request as Guest produces RBAC refusal
         res_stock = self.intent.process_query("check stock for sedan", "Guest")
         self.assertEqual(res_stock.get("data", {}).get("error"), "RBAC_RESTRICTED")
-        self.assertIn("Access denied", res_stock["response_text"])
+        self.assertIn("permission", res_stock["response_text"].lower())
 
     def test_16_biometric_engine_dynamic_reporting(self):
         """Tests that the active biometric engine name accurately reflects runtime status."""
@@ -277,8 +280,48 @@ class TestVoicePipeline(unittest.TestCase):
         )
 
     def test_20_vad_endpoint_silence_setting(self):
-        """Tests that VAD endpoint silence countdown is configured to 10 seconds."""
-        self.assertEqual(settings.vad_endpoint_silence_seconds, 10)
+        """Tests that VAD endpoint silence countdown is configured to 5 seconds."""
+        self.assertEqual(settings.vad_endpoint_silence_seconds, 5)
+
+    def test_21_voice_profile_persists_for_a_new_verifier(self):
+        """Tests that a later verifier instance can recognize a saved voiceprint."""
+        verifier = SpeakerVerifier(db_path=self.test_db, threshold=0.75)
+        sample = generate_synthetic_speech_audio(duration=1.5, freq=181.0)
+        result = verifier.identify_speaker(sample)
+        self.assertTrue(result["is_identified"])
+        self.assertEqual(result["user_id"], "test_user@orbis.erp")
+
+    def test_22_close_distinct_profiles_are_marked_ambiguous(self):
+        """Tests ranking and the configured top-two margin with deterministic embeddings."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            verifier = SpeakerVerifier(db_path=Path(temp_dir) / "profiles.db", threshold=0.68, margin=0.03)
+            first = np.zeros(192, dtype=np.float32)
+            second = np.zeros(192, dtype=np.float32)
+            first[0] = 1.0
+            second[1] = 1.0
+            conn = sqlite3.connect(verifier.db_path)
+            try:
+                conn.executemany(
+                    "INSERT INTO voice_profiles (user_id, embedding, is_active) VALUES (?, ?, 1)",
+                    [
+                        ("employee-a", first.tobytes()),
+                        ("employee-b", second.tobytes()),
+                    ],
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            incoming = (first + second) / np.linalg.norm(first + second)
+            with patch.object(verifier, "extract_embedding", return_value=incoming):
+                result = verifier.identify_speaker(np.ones(4000, dtype=np.float32))
+
+            self.assertTrue(result["is_ambiguous"])
+            self.assertFalse(result["is_identified"])
+            self.assertEqual(len(result["ambiguous_candidates"]), 2)
+            del verifier
+            import gc
+            gc.collect()
 
 
 if __name__ == "__main__":

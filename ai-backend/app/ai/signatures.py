@@ -14,15 +14,15 @@ import dspy
 class IntentUnderstanding(dspy.Signature):
     """
     Analyzes the user's natural language question and determines the intent,
-    extracted entity (item, warehouse, or order ID), and relevant ERP module.
+    extracted entity (item, warehouse, order, customer name, employee, etc.), and relevant ERP module.
     """
     question: str = dspy.InputField(desc="The user's actual question")
     user_identity: str = dspy.InputField(desc="The authenticated ERPNext username")
     conversation_context: str = dspy.InputField(desc="Recent conversation turns")
 
-    intent: str = dspy.OutputField(desc="check_stock, list_items, check_warehouse, list_purchase_orders, pending_purchase_orders, list_suppliers, purchase_totals, who_am_i, what_can_i_do, or general_conversation")
-    entities: str = dspy.OutputField(desc="Extracted item code, warehouse name, or PO number, or empty string")
-    relevant_module: str = dspy.OutputField(desc="Stock, Purchase, Identity, or General")
+    intent: str = dspy.OutputField(desc="One of: list_sales_orders, list_customers, list_quotations, list_purchase_orders, get_pending_purchase_orders, list_suppliers, get_purchase_totals, get_purchase_invoices, check_stock, list_items, check_warehouse, stock_ledger, list_work_orders, get_production_status, list_job_cards, list_boms, list_quality_inspections, list_sales_invoices, get_payment_entries, get_financial_summary, list_employees, get_attendance_records, who_am_i, what_can_i_do, or general_conversation")
+    entities: str = dspy.OutputField(desc="Extracted customer name, item code, warehouse, PO number, or empty string")
+    relevant_module: str = dspy.OutputField(desc="Sales, Purchase, Stock, Manufacturing, Quality, Finance, HR, Identity, or General")
     requires_live_data: str = dspy.OutputField(desc="'True' for ERP queries, 'False' for general chat")
 
 

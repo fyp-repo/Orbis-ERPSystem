@@ -1,0 +1,7 @@
+FROM frappe/erpnext:v16.51.0
+
+USER frappe
+WORKDIR /home/frappe/frappe-bench
+
+COPY --chown=frappe:0 . apps/orb_ai
+RUN bench pip install --no-deps -e apps/orb_ai

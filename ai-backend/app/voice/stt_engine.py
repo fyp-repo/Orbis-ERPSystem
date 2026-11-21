@@ -11,8 +11,8 @@ from faster_whisper import WhisperModel
 
 # Common wake word trigger patterns for "Orbis"
 WAKE_PATTERNS = [
-    re.compile(r"\b(orbis|orbi|albis|orbiss|aurbis|orvis)\b", re.IGNORECASE),
-    re.compile(r"\b(hey|hi|hello|ok|activate|wake)\s+(orbis|orbi|albis)\b", re.IGNORECASE),
+    re.compile(r"\b(orbis|orbi|albis|orbiss|aurbis|orvis|or\s+be|orb\s+is|all\s+this)\b", re.IGNORECASE),
+    re.compile(r"\b(hey|hi|hello|ok|activate|wake)\s+(orbis|orbi|albis|or\s+be|orb\s+is)\b", re.IGNORECASE),
 ]
 
 
@@ -53,6 +53,7 @@ class STTEngine:
             language="en",
             vad_filter=False,  # Already filtered by our VAD
             word_timestamps=False,
+            initial_prompt="Orbis ERP, Orbis AI voice assistant. Commands: check store levels, stock balance, inventory, sales orders, purchase orders, work orders.",
         )
 
         full_text = " ".join([seg.text.strip() for seg in segments]).strip()
@@ -83,7 +84,14 @@ class STTEngine:
         """Removes the wake word from the query for clean intent routing."""
         if not text:
             return ""
-        # Remove patterns like "Hey Orbis", "Orbis", "Activate Orbis" from beginning
-        cleaned = re.sub(r"^(hey|hi|hello|ok|activate)?\s*(orbis|orbi|albis)[,\s]*", "", text, flags=re.IGNORECASE)
+        # Remove patterns like "Hey Orbis", "Orbis", "or be", "orb is" from beginning
+        cleaned = re.sub(
+            r"^(hey|hi|hello|ok|activate)?\s*(orbis|orbi|albis|orbiss|or\s+be|orb\s+is|or\s+this|all\s+this)[,\s]*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        )
+        # Normalize phonetic artifacts from fast speech e.g. "checked store levels" -> "check store levels"
+        cleaned = re.sub(r"^checked\s+", "check ", cleaned, flags=re.IGNORECASE)
         return cleaned.strip()
 

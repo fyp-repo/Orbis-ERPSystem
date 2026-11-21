@@ -9,14 +9,19 @@ Persists profiles in local SQLite database (voice_profiles.db).
 
 import os
 import sqlite3
+import logging
 import numpy as np
 import torch
 from pathlib import Path
 from typing import Optional, Tuple, Dict, Any, List
 from app.core.config import settings
 
+logger = logging.getLogger("orbis.voice.speaker_verifier")
+
 AI_BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
-DB_PATH = AI_BACKEND_DIR / "voice_profiles.db"
+DATA_DIR = Path(os.environ.get("ORBIS_DATA_DIR", AI_BACKEND_DIR))
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+DB_PATH = DATA_DIR / "voice_profiles.db"
 LOCAL_ECAPA_DIR = AI_BACKEND_DIR / "models" / "ecapa"
 
 
@@ -31,9 +36,23 @@ class SpeakerVerifier:
     _device: str = "cpu"
     _model_name: str = "speechbrain/spkrec-ecapa-voxceleb"
 
-    def __init__(self, db_path: Path = DB_PATH, threshold: Optional[float] = None):
+    def __init__(
+        self,
+        db_path: Path = DB_PATH,
+        threshold: Optional[float] = None,
+        margin: Optional[float] = None,
+    ):
         self.db_path = db_path
-        self.threshold = threshold if threshold is not None else settings.orbis_voice_similarity_threshold
+        self.threshold = (
+            threshold
+            if threshold is not None
+            else settings.orbis_voice_similarity_threshold
+        )
+        self.margin = (
+            margin
+            if margin is not None
+            else settings.orbis_voice_ambiguity_margin
+        )
         self._init_db()
         self._ensure_ecapa_loaded()
 
@@ -91,6 +110,15 @@ class SpeakerVerifier:
                 cursor.execute("ALTER TABLE voice_profiles ADD COLUMN consistency_score REAL DEFAULT 1.0")
             if "session_id" not in cols:
                 cursor.execute("ALTER TABLE voice_profiles ADD COLUMN session_id TEXT")
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS voice_profile_audit (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    user_id TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    occurred_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
             conn.commit()
 
     def _ensure_ecapa_loaded(self):
@@ -170,6 +198,28 @@ class SpeakerVerifier:
 
     compute_similarity = cosine_similarity
 
+    @staticmethod
+    def canonical_user_key(user_id: str) -> str:
+        """Returns normalized canonical key for a user profile identifier."""
+        return (user_id or "").strip().lower()
+
+    def get_user_embedding(self, user_id: str) -> Optional[np.ndarray]:
+        """Retrieves normalized 192-dim ECAPA embedding for a specific user from database."""
+        if not user_id:
+            return None
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT embedding FROM voice_profiles WHERE lower(user_id) = lower(?) AND is_active = 1",
+                (user_id.strip(),),
+            )
+            row = cursor.fetchone()
+            if row and row[0]:
+                emb = np.frombuffer(row[0], dtype=np.float32)
+                if len(emb) == self._embedding_dimension:
+                    return emb
+        return None
+
     def identify_speaker(self, audio_float32: np.ndarray) -> Dict[str, Any]:
         """
         Identifies whether incoming audio matches an enrolled ERPNext speaker profile.
@@ -208,33 +258,75 @@ class SpeakerVerifier:
                 "biometric_engine": self.biometric_engine,
             }
 
-        # Score against all active profiles
-        scored = []
+        # Score against all active profiles, grouping by canonical user key
+        user_scores: Dict[str, float] = {}
         for user_id, profile_emb in enrolled.items():
             score = self.cosine_similarity(incoming_emb, profile_emb)
-            scored.append((user_id, score))
+            ckey = self.canonical_user_key(user_id)
+            if ckey not in user_scores or score > user_scores[ckey]:
+                user_scores[ckey] = score
 
+        scored = [(u, s) for u, s in user_scores.items()]
         scored.sort(key=lambda x: x[1], reverse=True)
         best_user, best_score = scored[0]
 
-        # Check for ambiguity if multiple profiles exist
+        # Check for ambiguity if multiple distinct profiles exist
         is_ambiguous = False
-        if len(scored) > 1 and best_score >= self.threshold:
+        second_user = None
+        second_score = 0.0
+        margin = 1.0
+        ambiguous_candidates = []
+
+        if len(scored) > 1:
             second_user, second_score = scored[1]
-            if (best_score - second_score) < 0.04 and best_user != second_user:
+            margin = round(float(best_score - second_score), 4)
+            # Ambiguity occurs if top match exceeds threshold, runner-up also nears threshold,
+            # and difference between them is narrower than the configured ambiguity margin
+            if (
+                best_score >= self.threshold
+                and second_score >= (self.threshold - self.margin)
+                and margin < self.margin
+                and best_user != second_user
+            ):
                 is_ambiguous = True
+                ambiguous_candidates = [best_user, second_user]
 
         is_identified = bool(best_score >= self.threshold and not is_ambiguous)
-        return {
+
+        top_matches = [
+            {"user_id": u, "score": round(float(s), 4)}
+            for u, s in scored
+            if s >= max(0.40, self.threshold - 0.15)
+        ]
+
+        logger.info(
+            f"[SpeakerVerifier] incoming embedding: best_match='{best_user}' score={best_score:.4f}, "
+            f"runner_up='{second_user}' score={second_score:.4f}, margin={margin:.4f}, "
+            f"threshold={self.threshold:.4f}, margin_threshold={self.margin:.4f}, "
+            f"identified={is_identified}, ambiguous={is_ambiguous}"
+        )
+
+        result = {
             "is_identified": is_identified,
             "is_ambiguous": is_ambiguous,
             "user_id": best_user if is_identified else None,
             "candidate_user": best_user if best_score >= (self.threshold - 0.05) else None,
             "score": round(float(best_score), 4),
+            "second_score": round(float(second_score), 4) if second_user else None,
+            "margin": margin,
             "threshold": self.threshold,
+            "ambiguity_margin": self.margin,
+            "top_matches": top_matches,
+            "ambiguous_candidates": ambiguous_candidates,
             "biometric_engine": self.biometric_engine,
             "embedding_dimension": self._embedding_dimension,
         }
+        if is_ambiguous:
+            result["ambiguity_reason"] = (
+                f"Multiple speaker profiles closely matched your voice: '{best_user}' ({best_score:.4f}) and "
+                f"'{second_user}' ({second_score:.4f}) within margin {margin:.4f} < {self.margin:.4f}. Access denied."
+            )
+        return result
 
     def enroll_speaker(self, user_id: str, audio_samples: List[np.ndarray], session_id: Optional[str] = None) -> Dict[str, Any]:
         """
@@ -261,10 +353,34 @@ class SpeakerVerifier:
                     pair_scores.append(self.cosine_similarity(embeddings[i], embeddings[j]))
             consistency_score = float(np.mean(pair_scores))
             if consistency_score < 0.55:
-                raise ValueError(
-                    f"Intra-speaker voice consistency score {consistency_score:.2f} is below minimum 0.55. "
-                    "Samples sound inconsistent or excessively noisy. Please re-record cleanly."
-                )
+                # If 4 or 5 samples provided, check if a single transient noise artifact skewed one sample
+                if len(embeddings) >= 4:
+                    sample_means = []
+                    for i in range(len(embeddings)):
+                        others = [self.cosine_similarity(embeddings[i], embeddings[j]) for j in range(len(embeddings)) if j != i]
+                        sample_means.append((i, float(np.mean(others))))
+                    sample_means.sort(key=lambda x: x[1])
+                    worst_idx, worst_sim = sample_means[0]
+                    # If removing the single worst outlier yields high consistency (>= 0.60), keep consistent subset
+                    filtered_embs = [embeddings[i] for i in range(len(embeddings)) if i != worst_idx]
+                    f_pairs = []
+                    for i in range(len(filtered_embs)):
+                        for j in range(i + 1, len(filtered_embs)):
+                            f_pairs.append(self.cosine_similarity(filtered_embs[i], filtered_embs[j]))
+                    filtered_consistency = float(np.mean(f_pairs))
+                    if filtered_consistency >= 0.60:
+                        embeddings = filtered_embs
+                        consistency_score = filtered_consistency
+                    else:
+                        raise ValueError(
+                            f"Intra-speaker voice consistency score {consistency_score:.2f} is below minimum 0.55. "
+                            "Samples sound inconsistent or excessively noisy. Please re-record cleanly."
+                        )
+                else:
+                    raise ValueError(
+                        f"Intra-speaker voice consistency score {consistency_score:.2f} is below minimum 0.55. "
+                        "Samples sound inconsistent or excessively noisy. Please re-record cleanly."
+                    )
         else:
             consistency_score = 1.0
 
@@ -273,6 +389,20 @@ class SpeakerVerifier:
         norm = np.linalg.norm(mean_emb)
         if norm > 1e-6:
             mean_emb = mean_emb / norm
+
+        canonical_id = self.canonical_user_key(user_id)
+
+        # Collision Check: Prevent duplicate voiceprints across different employee accounts
+        existing_profiles = self.get_all_active_profiles()
+        for existing_user, existing_emb in existing_profiles.items():
+            if self.canonical_user_key(existing_user) != canonical_id:
+                cross_sim = self.cosine_similarity(mean_emb, existing_emb)
+                if cross_sim >= 0.72:
+                    raise ValueError(
+                        f"Biometric voice collision: Incoming voiceprint closely matches already enrolled "
+                        f"profile '{existing_user}' with similarity {cross_sim:.4f} (>= 0.72). "
+                        "Every employee must register a distinct, genuine voiceprint."
+                    )
 
         # Save to database
         emb_bytes = mean_emb.astype(np.float32).tobytes()
@@ -288,13 +418,13 @@ class SpeakerVerifier:
                     session_id = COALESCE(excluded.session_id, voice_profiles.session_id),
                     enrolled_at = CURRENT_TIMESTAMP,
                     is_active = 1
-            """, (user_id, emb_bytes, len(audio_samples), consistency_score, session_id))
+            """, (canonical_id, emb_bytes, len(embeddings), consistency_score, session_id))
             conn.commit()
 
         return {
             "success": True,
-            "user_id": user_id,
-            "samples_enrolled": len(audio_samples),
+            "user_id": canonical_id,
+            "samples_enrolled": len(embeddings),
             "consistency_score": round(consistency_score, 4),
             "similarity_threshold": self.threshold,
             "embedding_dimension": self._embedding_dimension,
@@ -310,10 +440,33 @@ class SpeakerVerifier:
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "UPDATE voice_profiles SET session_id = ?, last_verified_at = CURRENT_TIMESTAMP WHERE user_id = ?",
+                "UPDATE voice_profiles SET session_id = ?, last_verified_at = CURRENT_TIMESTAMP WHERE lower(user_id) = lower(?)",
                 (session_id.strip(), user_id.strip()),
             )
             conn.commit()
+
+    def clear_user_session(self, user_id: str, session_id: Optional[str] = None) -> bool:
+        """Forget the profile's ERP session when that user logs out."""
+        if not user_id:
+            return False
+        with sqlite3.connect(self.db_path) as conn:
+            if session_id:
+                cursor = conn.execute(
+                    "UPDATE voice_profiles SET session_id = NULL WHERE lower(user_id) = lower(?) AND session_id = ? AND is_active = 1",
+                    (user_id.strip(), session_id.strip()),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE voice_profiles SET session_id = NULL WHERE lower(user_id) = lower(?) AND is_active = 1",
+                    (user_id.strip(),),
+                )
+            if cursor.rowcount:
+                conn.execute(
+                    "INSERT INTO voice_profile_audit (user_id, action, actor) VALUES (?, 'session_cleared', ?)",
+                    (user_id.strip(), user_id.strip()),
+                )
+            conn.commit()
+            return cursor.rowcount > 0
 
     def get_user_session(self, user_id: str) -> Optional[str]:
         """Retrieves stored Frappe session ID (sid) for an enrolled user."""
@@ -321,7 +474,7 @@ class SpeakerVerifier:
             return None
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT session_id FROM voice_profiles WHERE user_id = ? AND is_active = 1", (user_id.strip(),))
+            cursor.execute("SELECT session_id FROM voice_profiles WHERE lower(user_id) = lower(?) AND is_active = 1", (user_id.strip(),))
             row = cursor.fetchone()
             if row and row[0]:
                 return row[0]
@@ -335,6 +488,14 @@ class SpeakerVerifier:
             cursor.execute("SELECT user_id, embedding FROM voice_profiles WHERE is_active = 1")
             for user_id, blob in cursor.fetchall():
                 emb = np.frombuffer(blob, dtype=np.float32)
+                if emb.size != self._embedding_dimension or not np.all(np.isfinite(emb)):
+                    logger.warning("Skipping invalid stored voice embedding for profile '%s'", user_id)
+                    continue
+                norm = np.linalg.norm(emb)
+                if norm <= 1e-6:
+                    logger.warning("Skipping zero-norm stored voice embedding for profile '%s'", user_id)
+                    continue
+                emb = emb / norm
                 profiles[user_id] = emb
         return profiles
 
@@ -346,9 +507,28 @@ class SpeakerVerifier:
             return [row[0] for row in cursor.fetchall()]
 
     def delete_profile(self, user_id: str) -> bool:
-        """Deactivates a user's voice profile."""
+        """De-enrolls a profile while preserving a minimal admin audit record."""
+        return self.de_enroll_profile(user_id, "system")
+
+    def list_profile_metadata(self) -> List[Dict[str, Any]]:
+        """List enrolled profile metadata without exposing biometric vectors or SIDs."""
         with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.cursor()
-            cursor.execute("DELETE FROM voice_profiles WHERE user_id = ?", (user_id,))
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT user_id, sample_count, consistency_score, enrolled_at, last_verified_at, is_active FROM voice_profiles ORDER BY user_id").fetchall()
+            return [dict(row) for row in rows]
+
+    def de_enroll_profile(self, user_id: str, actor: str) -> bool:
+        if not user_id or not actor:
+            return False
+        with sqlite3.connect(self.db_path) as conn:
+            cursor = conn.execute("UPDATE voice_profiles SET embedding = X'', session_id = NULL, is_active = 0 WHERE lower(user_id) = lower(?) AND is_active = 1", (user_id.strip(),))
+            if cursor.rowcount:
+                conn.execute("INSERT INTO voice_profile_audit (user_id, action, actor) VALUES (?, 'de_enrolled', ?)", (user_id.strip(), actor.strip()))
             conn.commit()
             return cursor.rowcount > 0
+
+    def list_profile_audit(self, limit: int = 100) -> List[Dict[str, Any]]:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT user_id, action, actor, occurred_at FROM voice_profile_audit ORDER BY id DESC LIMIT ?", (max(1, min(limit, 500)),)).fetchall()
+            return [dict(row) for row in rows]

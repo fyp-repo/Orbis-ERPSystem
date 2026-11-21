@@ -49,3 +49,5 @@ dist/
 .vscode/
 *.swp
 *.swo
+/cookies.txt
+**/cookies.txt

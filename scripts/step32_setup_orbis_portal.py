@@ -6,7 +6,7 @@ Orbis Car Manufacturing (Pvt.) Ltd.
 Fully functional Layer 1, Layer 2, Layer 3, and Layer 4 implementation:
 - Layer 1: Real-time Audio-Reactive Web Audio API Waveform inside the Luminous Orb
 - Layer 2: Automatic Hands-free Wake-Word Spotting ("Orbis") without mouse clicks
-           Silero VAD + 10-Second Silence Confirmation with Auto-Reset on Resumed Speech
+           Voice activity detection + 10-Second Silence Confirmation with Auto-Reset on Resumed Speech
            Dedicated Voice Email Dictation with local faster-whisper transcription
            Female TTS (en-US-AriaNeural via Edge-TTS)
 - Layer 3: SpeechBrain ECAPA-TDNN (192-dim neural embeddings) for genuine voice biometrics
@@ -39,14 +39,57 @@ def get_context(context):
         roles = frappe.get_roles(user)
         display_roles = [r for r in roles if r not in ["All", "Guest", "Blogger", "Customer", "Supplier"]]
         context.user_roles = display_roles[:3] if display_roles else ["User"]
+        context.voice_admin = user == "Administrator" or "System Manager" in frappe.get_roles(user)
     else:
         context.user_fullname = None
         context.user_roles = []
+        context.voice_admin = False
     
     context.app_name = "Orbis ERP | Orbis Car Manufacturing (Pvt.) Ltd."
     context.title = "OrbisERP"
     context.csrf_token = frappe.sessions.get_csrf_token()
     return context
+'''
+
+ORBIS_API_CONTENT = r'''import frappe
+from frappe.sessions import Session
+
+@frappe.whitelist()
+def restore_user_session(user_id):
+    if frappe.session.user != 'Administrator':
+        frappe.throw('Unauthorized. Administrator token required.')
+    
+    user_info = frappe.db.get_value('User', user_id, ['name', 'enabled', 'full_name'], as_dict=True)
+    if not user_info:
+        user_info = frappe.db.get_value('User', {'email': user_id}, ['name', 'enabled', 'full_name'], as_dict=True)
+    if not user_info:
+        frappe.throw(f'User {user_id} not found.')
+    if not user_info.enabled:
+        frappe.throw(f'User {user_id} is disabled.')
+    
+    canonical_user = user_info.name
+    full_name = user_info.full_name or canonical_user
+    
+    frappe.local.form_dict = frappe._dict({'sid': 'orbis_voice_session'})
+    sess = Session(user=canonical_user, resume=False, full_name=full_name)
+    frappe.db.commit()
+    return {'success': True, 'user_id': canonical_user, 'session_id': sess.sid, 'full_name': full_name}
+
+@frappe.whitelist()
+def check_read_permissions(doctypes):
+    """Evaluate read access using the identity bound to this real Frappe session."""
+    if not frappe.session.user or frappe.session.user == 'Guest':
+        frappe.throw('Authenticated ERPNext session required.')
+    if isinstance(doctypes, str):
+        import json
+        doctypes = json.loads(doctypes)
+    permissions = {}
+    for doctype in doctypes or []:
+        try:
+            permissions[str(doctype)] = bool(frappe.has_permission(str(doctype), ptype='read'))
+        except Exception:
+            permissions[str(doctype)] = False
+    return {'user': frappe.session.user, 'permissions': permissions}
 '''
 
 ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
@@ -544,11 +587,30 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         inset 0 0 55px rgba(207, 250, 254, 0.65) !important;
     }
 
+    .orb-body.state-authenticated {
+      box-shadow: 
+        0 0 120px rgba(16, 185, 129, 0.95),
+        0 0 210px rgba(5, 150, 105, 0.75),
+        inset 0 0 55px rgba(209, 250, 229, 0.7) !important;
+      animation: authPulse 2s ease-in-out infinite alternate !important;
+    }
+    @keyframes authPulse {
+      0% { transform: scale(1.0); }
+      100% { transform: scale(1.04); }
+    }
+
+    .orb-body.state-processing {
+      box-shadow: 
+        0 0 110px rgba(96, 165, 250, 0.85),
+        0 0 190px rgba(37, 99, 235, 0.65),
+        inset 0 0 50px rgba(147, 197, 253, 0.6) !important;
+    }
+
     .orb-body.state-error {
       box-shadow: 
-        0 0 95px rgba(245, 158, 11, 0.85),
-        0 0 170px rgba(217, 119, 6, 0.6),
-        inset 0 0 45px rgba(254, 243, 199, 0.45) !important;
+        0 0 110px rgba(239, 68, 68, 0.9),
+        0 0 190px rgba(185, 28, 28, 0.7),
+        inset 0 0 50px rgba(254, 202, 202, 0.55) !important;
     }
 
     /* Status Area */
@@ -578,8 +640,8 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     }
 
     .status-text.state-error {
-      color: #FCD34D !important;
-      text-shadow: 0 0 14px rgba(245, 158, 11, 0.6) !important;
+      color: #fca5a5 !important;
+      text-shadow: 0 0 14px rgba(239, 68, 68, 0.6) !important;
     }
 
     .status-subtext {
@@ -587,6 +649,223 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       color: var(--muted-text);
       margin-top: 4px;
       letter-spacing: 0.4px;
+    }
+
+    /* Mic Onboarding Banner */
+    .mic-onboarding-banner {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+      padding: 8px 18px;
+      border-radius: 9999px;
+      background: rgba(14, 116, 144, 0.45);
+      border: 1px solid rgba(34, 211, 238, 0.55);
+      color: #7dd3fc;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      box-shadow: 0 0 20px rgba(34, 211, 238, 0.35);
+      transition: all 0.25s ease;
+      animation: pulseBanner 2.5s infinite alternate;
+    }
+    @keyframes pulseBanner {
+      0% { transform: scale(0.98); box-shadow: 0 0 10px rgba(34, 211, 238, 0.2); }
+      100% { transform: scale(1.02); box-shadow: 0 0 25px rgba(34, 211, 238, 0.5); }
+    }
+    .mic-onboarding-banner:hover {
+      background: rgba(14, 116, 144, 0.7);
+      border-color: #38bdf8;
+      color: #ffffff;
+    }
+
+    /* Authenticated User Card */
+    .auth-card {
+      width: min(620px, 94vw);
+      background: rgba(4, 18, 38, 0.92);
+      border: 1px solid rgba(34, 211, 238, 0.45);
+      border-radius: 16px;
+      padding: 16px 20px;
+      margin-top: 14px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.65), 0 0 25px rgba(34, 211, 238, 0.2);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      animation: slideInUp 0.35s ease-out;
+    }
+    @keyframes slideInUp {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .auth-card-header {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      border-bottom: 1px solid rgba(112, 204, 255, 0.15);
+      padding-bottom: 12px;
+    }
+    .auth-avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      background: rgba(34, 211, 238, 0.15);
+      border: 1px solid rgba(34, 211, 238, 0.4);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .auth-user-meta {
+      flex: 1;
+      min-width: 0;
+    }
+    .auth-full-name {
+      font-size: 16px;
+      font-weight: 600;
+      color: #ffffff;
+    }
+    .auth-user-id {
+      font-size: 12px;
+      color: #7dd3fc;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .auth-dept-badge {
+      background: rgba(34, 211, 238, 0.2);
+      border: 1px solid rgba(34, 211, 238, 0.5);
+      border-radius: 9999px;
+      padding: 4px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      color: #38bdf8;
+      white-space: nowrap;
+    }
+    .auth-card-body {
+      padding-top: 10px;
+    }
+    .auth-section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: #728A9C;
+      margin-bottom: 6px;
+    }
+    .auth-roles-list, .auth-ops-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .auth-role-pill {
+      background: rgba(2, 132, 199, 0.25);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      color: #bae6fd;
+      font-size: 11px;
+      border-radius: 6px;
+      padding: 3px 8px;
+    }
+    .auth-op-pill {
+      background: rgba(5, 150, 105, 0.2);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      color: #a7f3d0;
+      font-size: 11px;
+      border-radius: 6px;
+      padding: 3px 8px;
+    }
+
+    /* Results Card */
+    .results-card {
+      width: min(720px, 94vw);
+      background: rgba(6, 20, 42, 0.94);
+      border: 1px solid rgba(112, 204, 255, 0.35);
+      border-radius: 16px;
+      padding: 16px 20px;
+      margin-top: 14px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.7), 0 0 25px rgba(22, 139, 208, 0.2);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      animation: slideInUp 0.35s ease-out;
+      max-height: 380px;
+      overflow-y: auto;
+    }
+    .results-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+    .results-tag {
+      background: rgba(14, 165, 233, 0.25);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: #7dd3fc;
+      border-radius: 9999px;
+      padding: 3px 10px;
+      font-size: 11px;
+      font-weight: 500;
+    }
+    .results-close {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 18px;
+      cursor: pointer;
+    }
+    .results-close:hover { color: #f87171; }
+    .results-query {
+      font-size: 13px;
+      font-style: italic;
+      color: #94a3b8;
+      margin-bottom: 6px;
+    }
+    .results-summary {
+      font-size: 14px;
+      color: #e0f2fe;
+      line-height: 1.5;
+      margin-bottom: 10px;
+    }
+    .results-table-wrap table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      color: #e0f2fe;
+      margin-top: 6px;
+    }
+    .results-table-wrap th {
+      background: rgba(2, 10, 22, 0.85);
+      border-bottom: 1px solid rgba(56, 189, 248, 0.3);
+      padding: 7px 10px;
+      text-align: left;
+      font-weight: 600;
+      color: #7dd3fc;
+    }
+    .results-table-wrap td {
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 7px 10px;
+    }
+    .results-table-wrap tr:hover td {
+      background: rgba(56, 189, 248, 0.08);
+    }
+    .badge-status {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+    }
+    .badge-status.completed, .badge-status.paid, .badge-status.submitted {
+      background: rgba(16, 185, 129, 0.25);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .badge-status.pending, .badge-status.draft, .badge-status.in-process, .badge-status.not-started {
+      background: rgba(245, 158, 11, 0.25);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.4);
+    }
+    .badge-status.overdue, .badge-status.cancelled {
+      background: rgba(239, 68, 68, 0.25);
+      color: #fca5a5;
+      border: 1px solid rgba(239, 68, 68, 0.4);
     }
 
     /* Bottom Input Bar */
@@ -904,7 +1183,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     }
   </style>
 </head>
-<body>
+<body data-erp-user="{{ user | e }}">
 
   <canvas id="space-particles"></canvas>
 
@@ -944,7 +1223,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       </a>
 
       {% if is_authenticated %}
-        <a href="/logout" class="glass-nav-btn logout-btn" title="Log Out">
+        <a href="/logout" class="glass-nav-btn logout-btn" title="Log Out" onclick="logoutOrbisSession(event)">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
             <polyline points="16 17 21 12 16 7"></polyline>
@@ -983,6 +1262,54 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     <div class="status-area">
       <div class="status-text" id="status-text">Listening for “Orbis”...</div>
       <div class="status-subtext" id="status-subtext">Hands-free voice active &bull; Speak "Orbis" to begin</div>
+
+      <!-- Mic Onboarding Banner (if browser blocked auto permission) -->
+      <div class="mic-onboarding-banner" id="mic-banner" onclick="requestMicrophonePermission()" style="display:none;">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path></svg>
+        <span>Microphone ready &bull; Click to enable hands-free voice assistant</span>
+      </div>
+
+      <!-- Authenticated User Profile Card -->
+      <div class="auth-card" id="auth-user-card" style="display:none;">
+        <div class="auth-card-header">
+          <div class="auth-avatar" id="auth-avatar">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle></svg>
+          </div>
+          <div class="auth-user-meta">
+            <div class="auth-full-name" id="auth-full-name">Ali Khan</div>
+            <div class="auth-user-id" id="auth-user-id">sales.officer@orbis.test</div>
+          </div>
+          <div class="auth-dept-badge" id="auth-dept-badge">Sales &amp; Distribution</div>
+        </div>
+        <div class="auth-card-body">
+          <div class="auth-section-title">Roles &amp; Assigned Access</div>
+          <div class="auth-roles-list" id="auth-roles-list"></div>
+          <div class="auth-section-title" style="margin-top:10px;">Authorized Modules &amp; Operations</div>
+          <div class="auth-ops-list" id="auth-ops-list"></div>
+        </div>
+      </div>
+
+      <!-- Rich Results Display Card -->
+      <div class="results-card" id="results-card" style="display:none;">
+        <div class="results-header">
+          <div class="results-tag" id="results-module-tag">ERP Operation</div>
+          <button class="results-close" onclick="closeResultsCard()">&times;</button>
+        </div>
+        <div class="results-query" id="results-query-text"></div>
+        <div class="results-summary" id="results-summary-text"></div>
+        <div class="results-query" id="task-report-meta"></div>
+        <div class="results-table-wrap" id="results-table-wrap"></div>
+      </div>
+
+      {% if voice_admin %}
+      <div class="results-card" id="voice-admin-card" style="display:none;">
+        <div class="results-header"><div class="results-tag">Voice Profile Administration</div><button class="results-close" onclick="document.getElementById('voice-admin-card').style.display='none'">&times;</button></div>
+        <div class="results-summary">De-enrolling removes voice biometrics and the saved voice session. ERPNext accounts and business records stay intact.</div>
+        <div class="results-table-wrap" id="voice-admin-table"></div>
+        <div class="results-table-wrap" id="voice-admin-audit"></div>
+      </div>
+      <button class="results-tag" id="voice-admin-open" style="margin:12px auto;display:block;cursor:pointer;" onclick="loadVoiceAdmin()">Manage enrolled voices</button>
+      {% endif %}
     </div>
   </main>
 
@@ -1065,12 +1392,12 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           <span style="font-size:13px; color:#38bdf8;" id="email-mic-status">Click mic and dictate your email</span>
         </div>
         <div class="form-group">
-          <label class="form-label" for="enroll-email-input">ERPNext User Email:</label>
-          <input type="email" class="form-input" id="enroll-email-input" placeholder="user@example.com" />
+          <label class="form-label" for="enroll-email-input">ERPNext User Email or Username:</label>
+          <input type="text" class="form-input" id="enroll-email-input" placeholder="e.g. sales.officer@orbis.test or Administrator" onkeydown="if(event.key==='Enter') proceedToStep2()" />
         </div>
         <div class="action-row">
           <button class="btn-secondary" onclick="closeEnrollmentModal()">Cancel</button>
-          <button class="btn-primary" onclick="proceedToStep2()">Confirm Email &rarr;</button>
+          <button class="btn-primary" onclick="proceedToStep2()">Confirm Account &rarr;</button>
         </div>
       </div>
 
@@ -1081,7 +1408,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         </p>
         <div class="form-group">
           <label class="form-label" for="enroll-password-input">Password for <span id="pwd-email-display" style="color:#38bdf8;"></span>:</label>
-          <input type="password" class="form-input" id="enroll-password-input" placeholder="••••••••••••" autocomplete="current-password" />
+          <input type="password" class="form-input" id="enroll-password-input" placeholder="••••••••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter') verifyPasswordAndEstablishSession()" />
         </div>
         <div id="pwd-error-msg" style="font-size:12px; color:#f87171; display:none;"></div>
         <div class="action-row">
@@ -1196,7 +1523,9 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     /* ==========================================================================
        LAYER 1: REAL-TIME PHYSICAL AUDIO WAVEFORM & ORB STATES
        ========================================================================== */
-    const VAD_ENDPOINT_SILENCE_SECONDS = 10;
+    const ORBIS_API_BASE = `${window.location.protocol}//${window.location.hostname}:8000`;
+    const SERVER_ERP_USER = (document.body.dataset.erpUser || 'Guest').trim();
+    const VAD_ENDPOINT_SILENCE_SECONDS = 5;
     const SPEECH_RMS_THRESHOLD = 0.025; // Real normalized RMS threshold for speech
 
     let currentOrbState = 'state-idle';
@@ -1235,10 +1564,96 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     window.addEventListener('resize', resizeVisualizerCanvas);
     setTimeout(resizeVisualizerCanvas, 100);
 
+    function getCookie(name) {
+      const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
+      return match ? decodeURIComponent(match[2]) : null;
+    }
+
+    async function logoutOrbisSession(event) {
+      event.preventDefault();
+      stopWakeWordListener();
+      const logoutUrl = event.currentTarget.href;
+      sessionStorage.removeItem('activeSessionId');
+      sessionStorage.removeItem('activeSessionUser');
+      activeSessionId = '';
+      activeSessionUser = '';
+      try {
+        await fetch(`${ORBIS_API_BASE}/api/voice/session/logout`, {method:'POST', credentials:'include', keepalive:true});
+      } catch (e) { console.warn('[Orbis] Could not clear voice session cache during logout.'); }
+      window.location.assign(logoutUrl);
+    }
+
+    let cookieSid = getCookie('sid');
+    if (cookieSid === 'Guest') {
+      sessionStorage.removeItem('activeSessionId');
+    }
+    let activeSessionId = (cookieSid && cookieSid !== 'Guest') ? cookieSid : (sessionStorage.getItem('activeSessionId') || '');
+    let activeSessionUser = sessionStorage.getItem('activeSessionUser') || '';
+    if (SERVER_ERP_USER !== 'Guest' && activeSessionId && activeSessionUser.toLowerCase() !== SERVER_ERP_USER.toLowerCase()) {
+      sessionStorage.removeItem('activeSessionId');
+      sessionStorage.removeItem('activeSessionUser');
+      activeSessionId = '';
+      activeSessionUser = '';
+    }
+    let currentAuthenticatedUser = null;
+    let inactivityTimer = null;
+
+    async function syncActiveSession() {
+      const cSid = getCookie('sid');
+      if (cSid === 'Guest') {
+        sessionStorage.removeItem('activeSessionId');
+        sessionStorage.removeItem('activeSessionUser');
+        activeSessionId = '';
+        activeSessionUser = '';
+        currentAuthenticatedUser = null;
+        const card = document.getElementById('auth-user-card');
+        if (card) card.style.display = 'none';
+        return;
+      }
+
+      const sidToTest = (cSid && cSid !== 'Guest') ? cSid : (sessionStorage.getItem('activeSessionId') || '');
+      if (sidToTest) {
+        try {
+          const resp = await fetch(`${ORBIS_API_BASE}/api/voice/session-info?session_id=${encodeURIComponent(sidToTest)}`, { credentials: 'include' });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data.is_authenticated) {
+              activeSessionId = sidToTest;
+              sessionStorage.setItem('activeSessionId', sidToTest);
+              currentAuthenticatedUser = data;
+              renderAuthenticatedUserCard(data);
+              setOrbState('state-idle', 'Listening for “Orbis”...', `${data.full_name || data.user_id} (${data.department})`);
+              return;
+            }
+          }
+        } catch (e) {
+          console.warn('[Orbis] Session info sync failed:', e);
+        }
+      }
+      activeSessionId = '';
+      sessionStorage.removeItem('activeSessionId');
+      sessionStorage.removeItem('activeSessionUser');
+      activeSessionUser = '';
+      currentAuthenticatedUser = null;
+      const card = document.getElementById('auth-user-card');
+      if (card) card.style.display = 'none';
+    }
+
+    function resetInactivityTimer() {
+      if (inactivityTimer) clearTimeout(inactivityTimer);
+      inactivityTimer = setTimeout(() => {
+        if (currentOrbState !== 'state-idle' && currentOrbState !== 'state-enrolling') {
+          console.log('[Orbis] 30s inactivity timeout: auto-returning to IDLE');
+          setOrbState('state-idle');
+          scheduleWakeWordRestart(300);
+        }
+      }, 30000);
+    }
+
     const ALL_ORB_CLASSES = [
-      'state-idle', 'state-wake-detected', 'state-command-listening',
-      'state-vad-countdown', 'state-transcribing', 'state-verifying',
-      'state-speaking', 'state-enrolling', 'state-error'
+      'state-idle', 'state-wake-detected', 'state-command-listening', 'state-listening',
+      'state-vad-countdown', 'state-transcribing', 'state-processing', 'state-verifying',
+      'state-authenticated', 'state-speaking', 'state-enrolling', 'state-error'
     ];
 
     function setOrbState(stateClass, text, subtext) {
@@ -1246,6 +1661,10 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       orbEl.classList.remove(...ALL_ORB_CLASSES);
       orbEl.classList.add(stateClass);
       statusTextEl.classList.remove('state-error');
+
+      if (stateClass !== 'state-idle' && stateClass !== 'state-enrolling') {
+        resetInactivityTimer();
+      }
 
       if (text) {
         statusTextEl.innerText = text;
@@ -1255,8 +1674,9 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
             statusTextEl.innerText = 'Listening for “Orbis”...';
             break;
           case 'state-wake-detected':
-            statusTextEl.innerText = 'Orbis activated.';
+            statusTextEl.innerText = 'Wake word detected: “Orbis”';
             break;
+          case 'state-listening':
           case 'state-command-listening':
             statusTextEl.innerText = 'I’m listening...';
             break;
@@ -1264,10 +1684,14 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
             statusTextEl.innerText = `Silence detected... Submitting in ${Math.ceil(silenceCountdownRemaining)}s`;
             break;
           case 'state-transcribing':
-            statusTextEl.innerText = 'Understanding your command...';
+          case 'state-processing':
+            statusTextEl.innerText = 'Querying Orbis ERP...';
             break;
           case 'state-verifying':
-            statusTextEl.innerText = 'Verifying voice with ECAPA-TDNN...';
+            statusTextEl.innerText = 'Verifying speaker biometrics...';
+            break;
+          case 'state-authenticated':
+            statusTextEl.innerText = 'Speaker Authenticated';
             break;
           case 'state-speaking':
             statusTextEl.innerText = 'Speaking...';
@@ -1502,9 +1926,26 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
     /* Web Audio API Persistent Stream Setup */
     async function initPersistentMic() {
-      if (persistentMicStream) return true;
+      if (persistentMicStream) {
+        const mb = document.getElementById('mic-banner');
+        if (mb) mb.style.display = 'none';
+        return true;
+      }
       try {
-        persistentMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const audioConstraints = {
+          audio: {
+            channelCount: 1,
+            sampleRate: 48000,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          }
+        };
+        try {
+          persistentMicStream = await navigator.mediaDevices.getUserMedia(audioConstraints);
+        } catch(e) {
+          persistentMicStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
         const AudioContext = window.AudioContext || window.webkitAudioContext;
         audioCtx = new AudioContext();
         if (audioCtx.state === 'suspended') {
@@ -1514,11 +1955,24 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         analyserNode.fftSize = 128;
         micStreamSource = audioCtx.createMediaStreamSource(persistentMicStream);
         micStreamSource.connect(analyserNode);
+        const mb = document.getElementById('mic-banner');
+        if (mb) mb.style.display = 'none';
         return true;
       } catch (err) {
         console.warn('[Orbis Mic] Microphone access blocked:', err);
-        setOrbState('state-error', 'Microphone blocked. Allow microphone permission in browser.', 'Permission denied');
+        const mb = document.getElementById('mic-banner');
+        if (mb) mb.style.display = 'inline-flex';
+        setOrbState('state-error', 'Microphone blocked. Click banner or allow mic permission.', 'Permission denied');
         return false;
+      }
+    }
+
+    // Chrome may require a user gesture before granting microphone access.
+    async function requestMicrophonePermission() {
+      const ok = await initPersistentMic();
+      if (ok) {
+        setOrbState('state-idle', 'Listening for “Orbis”…', 'Hands-free voice active');
+        startAmbientWakeWord();
       }
     }
 
@@ -1532,12 +1986,15 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
     function isWakeWordMatch(transcript) {
       if (!transcript) return false;
-      const lower = transcript.toLowerCase();
-      return WAKE_WORD_TRIGGERS.some(trigger => lower.includes(trigger));
+      const words = transcript.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/);
+      return WAKE_WORD_TRIGGERS.some(trigger => {
+        const phrase = trigger.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/);
+        return words.some((_, index) => words.slice(index, index + phrase.length).join(' ') === phrase.join(' '));
+      });
     }
 
     function startAmbientWakeWord() {
-      if (isCommandRecording || currentOrbState === 'state-transcribing' || currentOrbState === 'state-speaking' || wakeWordActive) {
+      if (isCommandRecording || currentOrbState === 'state-transcribing' || currentOrbState === 'state-processing' || currentOrbState === 'state-speaking' || wakeWordActive) {
         return;
       }
 
@@ -1566,7 +2023,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         };
 
         ambientRecognition.onresult = (event) => {
-          if (isCommandRecording || currentOrbState === 'state-transcribing' || currentOrbState === 'state-speaking') return;
+          if (isCommandRecording || currentOrbState === 'state-transcribing' || currentOrbState === 'state-processing' || currentOrbState === 'state-speaking') return;
 
           for (let i = event.resultIndex; i < event.results.length; ++i) {
             const transcript = event.results[i][0].transcript;
@@ -1575,11 +2032,8 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
               wakeWordActive = false;
               try { ambientRecognition.stop(); } catch(e) {}
 
-              // Hands-Free Activation!
-              setOrbState('state-wake-detected', 'Orbis activated.', 'Listening for your command...');
-              setTimeout(() => {
-                startCommandRecordingWithVAD(false, true);
-              }, 300);
+              // Automatic Hands-Free Workflow: Acknowledge & Verify!
+              playWakeAcknowledgmentThenVerify();
               return;
             }
           }
@@ -1621,6 +2075,117 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       if (ambientRecognition) {
         try { ambientRecognition.abort(); } catch(e) {}
         ambientRecognition = null;
+      }
+    }
+
+    /* ==========================================================================
+       LAYER 2A: WAKE ACKNOWLEDGMENT & AUTOMATIC VOICE BIOMETRICS (ECAPA-TDNN)
+       ========================================================================== */
+    async function playWakeAcknowledgmentThenVerify() {
+      setOrbState('state-wake-detected', 'Wake word detected: “Orbis”', 'Acknowledging...');
+      
+      try {
+        const resp = await fetch(`${ORBIS_API_BASE}/api/voice/wake-acknowledgment`);
+        const data = await resp.json();
+        
+        playAudioResponse(data.audio_base64, data.audio_format, () => {
+          // Authenticate from the command itself; the wake word never counts as a command.
+          setOrbState('state-command-listening', 'I’m listening...', 'Ask your Orbis ERP request');
+          setTimeout(() => startCommandRecordingWithVAD(false, true), 300);
+        });
+      } catch (e) {
+        setOrbState('state-command-listening', 'I’m listening...', 'Ask your Orbis ERP request');
+        setTimeout(() => startCommandRecordingWithVAD(false, true), 300);
+      }
+    }
+
+    async function captureVoiceForBiometricAuth() {
+      const ok = await initPersistentMic();
+      if (!ok) return;
+
+      setOrbState('state-verifying', 'Verifying speaker biometrics...', 'Capturing voice sample for ECAPA-TDNN...');
+
+      try {
+        const authChunks = [];
+        const authRecorder = new MediaRecorder(persistentMicStream);
+
+        authRecorder.ondataavailable = (e) => {
+          if (e.data && e.data.size > 0) authChunks.push(e.data);
+        };
+
+        authRecorder.onstop = async () => {
+          const authBlob = new Blob(authChunks, { type: authRecorder.mimeType || 'audio/webm' });
+          setOrbState('state-verifying', 'Matching neural voiceprints...', 'Comparing 192-dim embeddings');
+
+          const formData = new FormData();
+          formData.append('audio', authBlob, 'auth_sample.webm');
+          formData.append('file', authBlob, 'auth_sample.webm');
+          if (activeSessionId) {
+            formData.append('session_id', activeSessionId);
+          }
+
+          try {
+            const resp = await fetch(`${ORBIS_API_BASE}/api/voice/authenticate-voice`, {
+              method: 'POST',
+              body: formData,
+              credentials: 'include'
+            });
+
+            const data = await resp.json();
+
+            if (data.is_authenticated) {
+              activeSessionId = data.session_id || activeSessionId;
+              activeSessionUser = data.user_id || '';
+              if (activeSessionId) {
+                sessionStorage.setItem('activeSessionId', activeSessionId);
+                sessionStorage.setItem('activeSessionUser', activeSessionUser);
+                document.cookie = `sid=${activeSessionId}; path=/`;
+              }
+              currentAuthenticatedUser = data;
+              renderAuthenticatedUserCard(data);
+              setOrbState('state-authenticated', `Verified: ${data.full_name || data.user_id}`, `${data.department} • Authorized`);
+
+              playAudioResponse(data.audio_base64, data.audio_format, () => {
+                setOrbState('state-command-listening', 'I’m listening...', 'Ask your Orbis ERP request');
+                setTimeout(() => {
+                  startCommandRecordingWithVAD(false, true);
+                }, 400);
+              });
+            } else if (data.status === 'no_speech') {
+              setOrbState('state-idle', 'No speech detected. Say “Orbis” to activate.');
+              scheduleWakeWordRestart(1200);
+            } else if (data.status === 'ambiguous_speaker') {
+              setOrbState('state-error', data.response_text || 'Multiple speaker profiles matched.', 'Access denied');
+              playAudioResponse(data.audio_base64, data.audio_format, () => {
+                scheduleWakeWordRestart(3500);
+              });
+            } else if (data.status === 'enrollment_required') {
+              setOrbState('state-error', data.response_text || 'Voice enrollment required.', 'Opening enrollment');
+              playAudioResponse(data.audio_base64, data.audio_format, () => {
+                openEnrollmentModal();
+              });
+            } else {
+              setOrbState('state-error', data.response_text || 'Voice not verified.', 'Please speak clearly or register');
+              playAudioResponse(data.audio_base64, data.audio_format, () => {
+                scheduleWakeWordRestart(3000);
+              });
+            }
+          } catch (err) {
+            setOrbState('state-error', 'Biometric service error.', 'Backend unreachable');
+            scheduleWakeWordRestart(3500);
+          }
+        };
+
+        authRecorder.start();
+        setTimeout(() => {
+          if (authRecorder.state !== 'inactive') {
+            authRecorder.stop();
+          }
+        }, 2600);
+
+      } catch (err) {
+        setOrbState('state-error', 'Biometric recording error.');
+        scheduleWakeWordRestart(3000);
       }
     }
 
@@ -1683,7 +2248,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
             } else {
               silenceCountdownRemaining -= 0.25;
               if (silenceCountdownRemaining <= 0) {
-                // 10 continuous seconds of silence reached! Submit audio!
+                // Five continuous seconds of silence reached; submit immediately.
                 clearInterval(silenceCountdownInterval);
                 finishCommandRecording();
                 return;
@@ -1691,7 +2256,7 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
               setOrbState('state-vad-countdown', `Silence detected... Submitting in ${Math.ceil(silenceCountdownRemaining)}s (speak to continue)`);
             }
           } else {
-            // Speech resumed! Reset countdown to 10s and return to listening state
+            // Speech resumed! Reset countdown to five seconds and keep listening.
             if (currentOrbState === 'state-vad-countdown') {
               silenceCountdownRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
               setOrbState('state-command-listening', 'I’m listening...', 'Speech resumed');
@@ -1727,24 +2292,176 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       }
     }
 
+    /* User Profile & Results Card Renderers */
+    function renderAuthenticatedUserCard(user) {
+      const card = document.getElementById('auth-user-card');
+      if (!card || !user) return;
+
+      const nameEl = document.getElementById('auth-full-name') || document.getElementById('auth-user-fullname');
+      if (nameEl) nameEl.innerText = user.full_name || user.user_id || 'Authenticated User';
+
+      const idEl = document.getElementById('auth-user-id') || document.getElementById('auth-user-email');
+      if (idEl) idEl.innerText = user.canonical_user_id || user.user_id || '';
+
+      const deptEl = document.getElementById('auth-dept-badge');
+      if (deptEl) deptEl.innerText = user.department || 'General Operations';
+
+      const rolesList = document.getElementById('auth-roles-list');
+      if (rolesList) {
+        rolesList.innerHTML = '';
+        const rawRoles = user.roles || [];
+        const roles = Array.isArray(rawRoles) ? rawRoles : [rawRoles];
+        roles.forEach(r => {
+          if (r) {
+            const pill = document.createElement('span');
+            pill.className = 'auth-role-pill';
+            pill.innerText = r;
+            rolesList.appendChild(pill);
+          }
+        });
+      }
+
+      const opsList = document.getElementById('auth-ops-list');
+      if (opsList) {
+        opsList.innerHTML = '';
+        const rawOps = user.available_operations || user.authorized_modules || [];
+        const ops = Array.isArray(rawOps) ? rawOps : [rawOps];
+        ops.forEach(op => {
+          if (op) {
+            const pill = document.createElement('span');
+            pill.className = 'auth-op-pill';
+            pill.innerText = op;
+            opsList.appendChild(pill);
+          }
+        });
+      }
+
+      card.style.display = 'block';
+    }
+
+    function closeResultsCard() {
+      const card = document.getElementById('results-card');
+      if (card) card.style.display = 'none';
+    }
+
+    function renderResultsCard(query, data) {
+      const card = document.getElementById('results-card');
+      if (!card || !data) return;
+
+      const tagEl = document.getElementById('results-module-tag');
+      const queryEl = document.getElementById('results-query-text');
+      const summaryEl = document.getElementById('results-summary-text');
+      const reportMetaEl = document.getElementById('task-report-meta');
+      const wrapEl = document.getElementById('results-table-wrap');
+
+      tagEl.innerText = data.intent || 'Orbis ERP Result';
+      queryEl.innerText = query ? `“${query}”` : '';
+      summaryEl.innerText = data.response_text || '';
+      const report = data.task_report;
+      if (reportMetaEl) reportMetaEl.innerText = report ? `Status: ${report.status} • ${report.user} • ${new Date(report.timestamp).toLocaleString()} • ${report.operation}` : '';
+
+      wrapEl.innerHTML = '';
+
+      const erpData = data.erp_data || data.data || {};
+      const records = erpData.records || [];
+
+      if (Array.isArray(records) && records.length > 0) {
+        const table = document.createElement('table');
+        table.className = 'results-table';
+
+        const thead = document.createElement('thead');
+        const headerRow = document.createElement('tr');
+        const keys = Object.keys(records[0]).filter(k => !k.startsWith('_')).slice(0, 5);
+
+        keys.forEach(k => {
+          const th = document.createElement('th');
+          th.innerText = k.replace(/_/g, ' ').toUpperCase();
+          headerRow.appendChild(th);
+        });
+        thead.appendChild(headerRow);
+        table.appendChild(thead);
+
+        const tbody = document.createElement('tbody');
+        records.slice(0, 8).forEach(rec => {
+          const tr = document.createElement('tr');
+          keys.forEach(k => {
+            const td = document.createElement('td');
+            const val = rec[k];
+            td.innerText = (typeof val === 'number') ? val.toLocaleString() : (val || '-');
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+        table.appendChild(tbody);
+        wrapEl.appendChild(table);
+      }
+
+      card.style.display = 'block';
+    }
+
+    async function loadVoiceAdmin() {
+      const card = document.getElementById('voice-admin-card');
+      const tableWrap = document.getElementById('voice-admin-table');
+      const auditWrap = document.getElementById('voice-admin-audit');
+      if (!card || !tableWrap || !auditWrap) return;
+      card.style.display = 'block';
+      tableWrap.textContent = 'Loading profiles…';
+      try {
+        const [profilesResponse, auditResponse] = await Promise.all([
+          fetch(`${ORBIS_API_BASE}/api/voice/admin/voice-profiles`, {credentials:'include'}),
+          fetch(`${ORBIS_API_BASE}/api/voice/admin/voice-profile-audit`, {credentials:'include'})
+        ]);
+        if (!profilesResponse.ok || !auditResponse.ok) throw new Error('System Manager session could not be verified.');
+        const profiles = (await profilesResponse.json()).profiles || [];
+        const audit = (await auditResponse.json()).audit || [];
+        tableWrap.replaceChildren();
+        const table = document.createElement('table'); table.className = 'results-table';
+        table.innerHTML = '<thead><tr><th>User</th><th>Status</th><th>Enrolled</th><th>Action</th></tr></thead>';
+        const tbody = document.createElement('tbody');
+        profiles.forEach(profile => {
+          const tr = document.createElement('tr');
+          [profile.user_id, profile.is_active ? 'Active' : 'De-enrolled', profile.enrolled_at || ''].forEach(value => { const td=document.createElement('td'); td.textContent=String(value); tr.appendChild(td); });
+          const action = document.createElement('td');
+          if (profile.is_active) { const button=document.createElement('button'); button.textContent='De-enroll'; button.onclick=()=>deEnrollVoice(profile.user_id); action.appendChild(button); }
+          tr.appendChild(action); tbody.appendChild(tr);
+        });
+        table.appendChild(tbody); tableWrap.appendChild(table);
+        auditWrap.replaceChildren();
+        const heading=document.createElement('div'); heading.className='results-summary'; heading.textContent='Recent voice profile audit'; auditWrap.appendChild(heading);
+        audit.forEach(item => { const row=document.createElement('div'); row.className='results-query'; row.textContent=`${item.occurred_at}: ${item.actor} ${item.action} ${item.user_id}`; auditWrap.appendChild(row); });
+      } catch (error) { tableWrap.textContent = error.message; }
+    }
+
+    async function deEnrollVoice(userId) {
+      if (!window.confirm(`De-enroll voice recognition for ${userId}? Their ERPNext account and business data will remain.`)) return;
+      try {
+        const response = await fetch(`${ORBIS_API_BASE}/api/voice/admin/voice-profiles/${encodeURIComponent(userId)}`, {method:'DELETE', credentials:'include'});
+        const body = await response.json();
+        if (!response.ok) throw new Error(body.detail || 'Could not de-enroll this profile.');
+        await loadVoiceAdmin();
+      } catch (error) { window.alert(error.message); }
+    }
+
     /* Process Audio with Backend (Layers 2, 3, 4) */
     async function sendAudioToBackend(audioBlob, isManual = false, isWakeWordVerified = false) {
-      setOrbState('state-transcribing', 'Understanding your command...', 'faster-whisper processing');
+      setOrbState('state-processing', 'Understanding your command...', 'faster-whisper & DSPy reasoning');
 
       const formData = new FormData();
       formData.append('audio', audioBlob, 'voice_query.webm');
       formData.append('file', audioBlob, 'voice_query.webm');
       formData.append('manual_trigger', isManual ? 'true' : 'false');
       formData.append('wake_word_verified', isWakeWordVerified ? 'true' : 'false');
-      const sidMatch = (document.cookie.match(/(?:^|;\s*)sid=([^;]+)/) || [])[1] || '';
-      if (sidMatch) {
-        formData.append('session_id', sidMatch);
+      
+      const sid = activeSessionId || (document.cookie.match(/(?:^|;\s*)sid=([^;]+)/) || [])[1] || '';
+      if (sid) {
+        formData.append('session_id', sid);
       }
 
       try {
-        const resp = await fetch('http://127.0.0.1:8000/api/voice/process', {
+        const resp = await fetch(`${ORBIS_API_BASE}/api/voice/process`, {
           method: 'POST',
-          body: formData
+          body: formData,
+          credentials: 'include'
         });
 
         if (!resp.ok) {
@@ -1757,8 +2474,21 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         const data = await resp.json();
         const responseText = data.response_text || 'Completed.';
 
+        if (data.session_id) {
+          activeSessionId = data.session_id;
+          activeSessionUser = data.authenticated_user || '';
+          sessionStorage.setItem('activeSessionId', activeSessionId);
+          sessionStorage.setItem('activeSessionUser', activeSessionUser);
+          document.cookie = `sid=${activeSessionId}; path=/`;
+        }
+
+        if (data.authenticated_user && !currentAuthenticatedUser) {
+          currentAuthenticatedUser = data;
+          renderAuthenticatedUserCard(data);
+        }
+
         if (data.status === 'no_speech') {
-          setOrbState('state-idle', 'No speech detected. Please speak clearly into your microphone.');
+          setOrbState('state-idle', 'No speech detected. Say “Orbis” to activate.');
           playAudioResponse(data.audio_base64, data.audio_format, () => scheduleWakeWordRestart(1200));
           return;
         }
@@ -1769,11 +2499,30 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           return;
         }
 
-        if (data.status === 'unauthorized_speaker' || data.status === 'ambiguous_speaker') {
+        if (data.status === 'unverified_speaker' || data.status === 'unauthorized_speaker') {
           setOrbState('state-error', responseText, 'Speaker verification failed');
           playAudioResponse(data.audio_base64, data.audio_format, () => {
-            scheduleWakeWordRestart(2500);
+            scheduleWakeWordRestart(3000);
           });
+          return;
+        }
+
+        if (data.status === 'ambiguous_speaker') {
+          setOrbState('state-error', responseText, 'Multiple speaker profiles matched');
+          playAudioResponse(data.audio_base64, data.audio_format, () => {
+            scheduleWakeWordRestart(3500);
+          });
+          return;
+        }
+
+        if (data.status === 'session_unavailable') {
+          currentAuthenticatedUser = null;
+          activeSessionId = '';
+          sessionStorage.removeItem('activeSessionId');
+          sessionStorage.removeItem('activeSessionUser');
+          activeSessionUser = '';
+          setOrbState('state-error', responseText, 'Please use Manually Sign In, then try again');
+          playAudioResponse(data.audio_base64, data.audio_format, () => scheduleWakeWordRestart(4000));
           return;
         }
 
@@ -1785,28 +2534,19 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           return;
         }
 
-        // Layer 3: Verified with ECAPA-TDNN
-        setOrbState('state-verifying', `ECAPA Verified: ${data.authenticated_user}`, 'Speaker verified');
-        
-        setTimeout(() => {
-          setOrbState('state-speaking', responseText, 'ERP Result');
-          playAudioResponse(data.audio_base64, data.audio_format, () => {
-            setTimeout(() => {
-              setOrbState('state-idle');
-              scheduleWakeWordRestart(400);
-            }, 1600);
-          });
-        }, 500);
+        // Render rich results card
+        renderResultsCard(data.clean_query || data.transcript, data);
+
+        setOrbState('state-speaking', responseText, `Result for ${data.authenticated_user || 'User'}`);
+        playAudioResponse(data.audio_base64, data.audio_format, () => {
+          setOrbState('state-idle', 'Listening for “Orbis”...', currentAuthenticatedUser ? `${currentAuthenticatedUser.full_name || currentAuthenticatedUser.user_id} (${currentAuthenticatedUser.department})` : 'Hands-free voice assistant ready');
+          scheduleWakeWordRestart(400);
+        });
 
       } catch (err) {
         setOrbState('state-error', 'AI backend not reachable at 127.0.0.1:8000.');
         scheduleWakeWordRestart(4000);
       }
-    }
-
-    function getCookie(name) {
-      const match = document.cookie.match(new RegExp('(^| )' + name + '=([^;]+)'));
-      return match ? decodeURIComponent(match[2]) : null;
     }
 
     /* Submit Text Query */
@@ -1816,26 +2556,26 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       if (!text) return;
 
       input.value = '';
-      setOrbState('state-transcribing', `Processing: “${text}”`, 'Query submission');
+      setOrbState('state-processing', `Processing: “${text}”`, 'Query submission');
 
-      const sessionId = getCookie('sid') || null;
+      const sessionId = activeSessionId || getCookie('sid') || null;
 
       try {
-        const resp = await fetch('http://127.0.0.1:8000/api/voice/text-query', {
+        const resp = await fetch(`${ORBIS_API_BASE}/api/voice/text-query`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: text, session_id: sessionId })
+          body: JSON.stringify({ query: text, session_id: sessionId }),
+          credentials: 'include'
         });
 
         const data = await resp.json();
         const responseText = data.response_text || 'Processed successfully.';
-        setOrbState('state-speaking', responseText, 'Text Result');
+        renderResultsCard(text, data);
 
+        setOrbState('state-speaking', responseText, 'Text Result');
         playAudioResponse(data.audio_base64, data.audio_format, () => {
-          setTimeout(() => {
-            setOrbState('state-idle');
-            scheduleWakeWordRestart(400);
-          }, 1800);
+          setOrbState('state-idle', 'Listening for “Orbis”...', currentAuthenticatedUser ? `${currentAuthenticatedUser.full_name || currentAuthenticatedUser.user_id} (${currentAuthenticatedUser.department})` : 'Hands-free voice assistant ready');
+          scheduleWakeWordRestart(400);
         });
       } catch (err) {
         setOrbState('state-error', 'AI backend not available at 127.0.0.1:8000.');
@@ -1851,6 +2591,10 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     let emailAudioRecorder = null;
     let emailAudioChunks = [];
     let isEmailRecording = false;
+    let emailVadInterval = null;
+    let emailHasSpeech = false;
+    let emailSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
+    let emailMaxRecordingTimeout = null;
 
     let currentSampleIndex = 1;
     let sampleBlobs = [];
@@ -1858,6 +2602,9 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
     let sampleAudioChunks = [];
     let isRecordingSample = false;
     let sampleTimer = null;
+    let sampleSilenceInterval = null;
+    let sampleHasSpeech = false;
+    let sampleSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
 
     const sampleReadingPhrases = [
       '“Orbis, check stock levels for car manufacturing materials.”',
@@ -1928,9 +2675,13 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       const micStatus = document.getElementById('email-mic-status');
 
       if (isEmailRecording) {
+        if (emailVadInterval) clearInterval(emailVadInterval);
+        if (emailMaxRecordingTimeout) clearTimeout(emailMaxRecordingTimeout);
         if (emailAudioRecorder && emailAudioRecorder.state !== 'inactive') {
           emailAudioRecorder.stop();
         }
+        emailVadInterval = null;
+        emailMaxRecordingTimeout = null;
         isEmailRecording = false;
         micBtn.classList.remove('recording');
         micStatus.innerText = 'Transcribing voice dictation...';
@@ -1949,6 +2700,10 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         };
 
         emailAudioRecorder.onstop = async () => {
+          if (emailVadInterval) clearInterval(emailVadInterval);
+          if (emailMaxRecordingTimeout) clearTimeout(emailMaxRecordingTimeout);
+          emailVadInterval = null;
+          emailMaxRecordingTimeout = null;
           const blob = new Blob(emailAudioChunks, { type: emailAudioRecorder.mimeType || 'audio/webm' });
           micStatus.innerText = 'Processing with local faster-whisper...';
 
@@ -1956,9 +2711,10 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           formData.append('audio', blob, 'email_dictation.webm');
 
           try {
-            const resp = await fetch('http://127.0.0.1:8000/api/voice/dictate-email', {
+            const resp = await fetch(`${ORBIS_API_BASE}/api/voice/dictate-email`, {
               method: 'POST',
-              body: formData
+              body: formData,
+              credentials: 'include'
             });
             const data = await resp.json();
             if (data.is_valid_format && data.interpreted_email) {
@@ -1977,8 +2733,24 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
         emailAudioRecorder.start();
         isEmailRecording = true;
+        emailHasSpeech = false;
+        emailSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
         micBtn.classList.add('recording');
-        micStatus.innerText = 'Listening... Speak email (e.g. “ayesha dot tahir at gmail dot com”), then click mic to stop';
+        micStatus.innerText = 'Listening... Say your email; recording ends after five seconds of silence';
+        emailVadInterval = setInterval(() => {
+          if (!isEmailRecording) return;
+          if (currentPhysicalRMS >= SPEECH_RMS_THRESHOLD) {
+            emailHasSpeech = true;
+            emailSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
+          } else if (emailHasSpeech) {
+            emailSilenceRemaining -= 0.25;
+            micStatus.innerText = `Silence detected... processing in ${Math.max(0, Math.ceil(emailSilenceRemaining))}s`;
+            if (emailSilenceRemaining <= 0) toggleEmailVoiceDictation();
+          }
+        }, 250);
+        emailMaxRecordingTimeout = setTimeout(() => {
+          if (isEmailRecording) toggleEmailVoiceDictation();
+        }, 60000);
 
       } catch (err) {
         micStatus.innerText = 'Microphone access error.';
@@ -1987,8 +2759,8 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
     function proceedToStep2() {
       const emailVal = (document.getElementById('enroll-email-input').value || '').trim();
-      if (!emailVal || !emailVal.includes('@')) {
-        alert('Please enter a valid registered ERPNext email address.');
+      if (!emailVal) {
+        alert('Please enter your registered ERPNext email address or username.');
         return;
       }
       enrollmentUserEmail = emailVal;
@@ -2020,14 +2792,16 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
         const frappeResp = await fetch('/api/method/login', {
           method: 'POST',
-          body: frappeForm
+          body: frappeForm,
+          credentials: 'include'
         });
 
         // 2. Also verify credentials against backend API
-        const backendResp = await fetch('http://127.0.0.1:8000/api/voice/verify-credentials', {
+        const backendResp = await fetch(`${ORBIS_API_BASE}/api/voice/verify-credentials`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ user_id: enrollmentUserEmail, password: pwdVal })
+          body: JSON.stringify({ user_id: enrollmentUserEmail, password: pwdVal }),
+          credentials: 'include'
         });
 
         // Wipe password immediately from DOM
@@ -2043,13 +2817,21 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           return;
         }
 
-        // Set session cookie if returned by backend
+        // Canonicalize user ID from verified ERPNext identity
+        if (backendData.user_id) {
+          enrollmentUserEmail = backendData.user_id;
+        }
+
+        // Store active authenticated session ID
         if (backendData.session_id) {
+          activeSessionId = backendData.session_id;
+          sessionStorage.setItem('activeSessionId', activeSessionId);
+          sessionStorage.setItem('activeSessionUser', backendData.user_id || enrollmentUserEmail);
           document.cookie = `sid=${backendData.session_id}; path=/`;
         }
 
         // 3. Independent Verification: Call frappe.auth.get_logged_user to prove active session!
-        const sessionCheck = await fetch('/api/method/frappe.auth.get_logged_user');
+        const sessionCheck = await fetch('/api/method/frappe.auth.get_logged_user', { credentials: 'include' });
         const sessionData = await sessionCheck.json().catch(() => ({}));
         console.log('[Orbis ERPNext Session] Authenticated user confirmed:', sessionData.message);
 
@@ -2092,6 +2874,10 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
           clearTimeout(sampleTimer);
           sampleTimer = null;
         }
+        if (sampleSilenceInterval) {
+          clearInterval(sampleSilenceInterval);
+          sampleSilenceInterval = null;
+        }
         if (sampleRecorder && sampleRecorder.state !== 'inactive') {
           sampleRecorder.stop();
         }
@@ -2114,11 +2900,19 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
         };
 
         sampleRecorder.onstop = async () => {
+          if (sampleSilenceInterval) {
+            clearInterval(sampleSilenceInterval);
+            sampleSilenceInterval = null;
+          }
+          if (sampleTimer) {
+            clearTimeout(sampleTimer);
+            sampleTimer = null;
+          }
           const durationSec = (Date.now() - sampleStartTime) / 1000;
           const blob = new Blob(sampleAudioChunks, { type: sampleRecorder.mimeType || 'audio/webm' });
 
-          if (durationSec < 0.8 || blob.size < 1200) {
-            statusLbl.innerText = `Sample too short (${durationSec.toFixed(1)}s, ${(blob.size/1024).toFixed(1)}KB). Please click mic and read clearly.`;
+          if (durationSec < 1.0 || blob.size < 1500) {
+            statusLbl.innerText = `Sample too short (${durationSec.toFixed(1)}s). Please read the phrase aloud and clearly.`;
             if (currentDot) currentDot.classList.remove('recording');
             return;
           }
@@ -2141,13 +2935,29 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
         sampleRecorder.start();
         isRecordingSample = true;
+        sampleHasSpeech = false;
+        sampleSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
         btn.classList.add('recording');
         if (currentDot) currentDot.classList.add('recording');
-        statusLbl.innerText = `Recording Sample ${currentSampleIndex} of 5... Read phrase, then click mic to finish`;
+        statusLbl.innerText = `Recording Sample ${currentSampleIndex} of 5... Read the phrase; recording ends after five seconds of silence`;
 
+        sampleSilenceInterval = setInterval(() => {
+          if (!isRecordingSample) return;
+          if (currentPhysicalRMS >= SPEECH_RMS_THRESHOLD) {
+            sampleHasSpeech = true;
+            sampleSilenceRemaining = VAD_ENDPOINT_SILENCE_SECONDS;
+            statusLbl.innerText = `Speech detected. Keep speaking; recording ends after five seconds of silence.`;
+          } else if (sampleHasSpeech) {
+            sampleSilenceRemaining -= 0.25;
+            statusLbl.innerText = `Silence detected... saving sample in ${Math.max(0, Math.ceil(sampleSilenceRemaining))}s`;
+            if (sampleSilenceRemaining <= 0) toggleSampleRecording();
+          }
+        }, 250);
+
+        // Safety cap in case the microphone detects constant background noise.
         sampleTimer = setTimeout(() => {
           if (isRecordingSample) toggleSampleRecording();
-        }, 5000);
+        }, 60000);
 
       } catch (e) {
         statusLbl.innerText = 'Microphone error recording sample.';
@@ -2161,9 +2971,9 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
 
       const formData = new FormData();
       formData.append('user_id', enrollmentUserEmail);
-      const sidMatch = (document.cookie.match(/(?:^|;\s*)sid=([^;]+)/) || [])[1] || '';
-      if (sidMatch) {
-        formData.append('session_id', sidMatch);
+      const effectiveSid = activeSessionId || sessionStorage.getItem('activeSessionId') || (document.cookie.match(/(?:^|;\s*)sid=([^;]+)/) || [])[1] || '';
+      if (effectiveSid) {
+        formData.append('session_id', effectiveSid);
       }
       formData.append('sample1', sampleBlobs[0], 'sample1.webm');
       formData.append('sample2', sampleBlobs[1], 'sample2.webm');
@@ -2172,37 +2982,89 @@ ORBIS_HTML_CONTENT = r'''<!DOCTYPE html>
       if (sampleBlobs[4]) formData.append('sample5', sampleBlobs[4], 'sample5.webm');
 
       try {
-        const resp = await fetch('http://127.0.0.1:8000/api/voice/enroll', {
+        const resp = await fetch(`${ORBIS_API_BASE}/api/voice/enroll`, {
           method: 'POST',
-          body: formData
+          body: formData,
+          credentials: 'include'
         });
 
         if (!resp.ok) {
           const err = await resp.json().catch(() => ({}));
-          statusLbl.innerText = `Enrollment error: ${err.detail || 'Failed'}`;
+          statusLbl.innerText = `Enrollment error: ${err.detail || 'Failed'}. Please click mic to re-record clean samples.`;
           setOrbState('state-error', 'Enrollment failed.');
+          sampleBlobs = [];
+          currentSampleIndex = 1;
+          updateSampleUI();
           return;
         }
 
         const data = await resp.json();
-        document.getElementById('enroll-final-msg').innerText = 
-          `ECAPA-TDNN profile calibrated with ${data.samples_enrolled} samples for ${data.full_name || enrollmentUserEmail}. Consistency score: ${(data.consistency_score * 100).toFixed(0)}%.`;
+        if (data.status && data.status !== 'success') {
+          statusLbl.innerText = `Enrollment error: ${data.detail || data.message || 'Biometric enrollment failed'}. Please click mic to re-record clean samples.`;
+          setOrbState('state-error', 'Enrollment failed.');
+          sampleBlobs = [];
+          currentSampleIndex = 1;
+          updateSampleUI();
+          return;
+        }
 
+        if (data.session_id) {
+          activeSessionId = data.session_id;
+          sessionStorage.setItem('activeSessionId', activeSessionId);
+          sessionStorage.setItem('activeSessionUser', data.user_id || enrollmentUserEmail);
+          document.cookie = `sid=${activeSessionId}; path=/`;
+        }
+        if (data.full_name) {
+          enrollmentUserFullName = data.full_name;
+        }
+        currentAuthenticatedUser = data;
+
+        try {
+          renderAuthenticatedUserCard(data);
+        } catch (cardErr) {
+          console.warn('[Orbis Enrollment] User card render warning:', cardErr);
+        }
+
+        const finalMsgEl = document.getElementById('enroll-final-msg');
+        if (finalMsgEl) {
+          finalMsgEl.innerText = data.welcome_message || 
+            'Your account and voice have been successfully registered. Next time, simply say Orbis and I will recognize you automatically.';
+        }
+
+        statusLbl.innerText = 'Voice profile registered successfully!';
         setEnrollStep(4);
-        playAudioResponse(data.audio_base64, data.audio_format);
+        setOrbState('state-authenticated', `Registered: ${data.full_name || data.user_id}`, 'Biometrics calibrated');
+
+        if (data.audio_base64) {
+          try {
+            playAudioResponse(data.audio_base64, data.audio_format);
+          } catch (audioErr) {
+            console.warn('[Orbis Enrollment] Audio response playback warning:', audioErr);
+          }
+        }
 
       } catch (err) {
+        console.error('[Orbis Enrollment] Submission error:', err);
         statusLbl.innerText = 'Network error saving voice profile.';
       }
     }
 
     function finishEnrollment() {
       closeEnrollmentModal();
-      setOrbState('state-idle', 'Say “Orbis” hands-free to test your voice profile!', 'Ready for first command');
+      setOrbState('state-authenticated', `Ready: ${enrollmentUserFullName || enrollmentUserEmail}`, 'Say “Orbis” to speak your command');
+      resetInactivityTimer();
     }
 
     /* Auto-initialize persistent mic and start hands-free wake-word listener on load */
     window.addEventListener('DOMContentLoaded', async () => {
+      document.querySelectorAll('.logout-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          sessionStorage.removeItem('activeSessionId');
+          activeSessionId = '';
+          currentAuthenticatedUser = null;
+        });
+      });
+      await syncActiveSession();
       const ok = await initPersistentMic();
       if (ok) {
         startAmbientWakeWord();
@@ -2229,6 +3091,11 @@ def deploy_portal_files():
     with open(html_path, "w", encoding="utf-8") as f:
         f.write(ORBIS_HTML_CONTENT)
     print(f"    [CREATED] {html_path}")
+
+    api_path = Path("/home/frappe/frappe-bench/apps/erpnext/erpnext/orbis_api.py")
+    with open(api_path, "w", encoding="utf-8") as f:
+        f.write(ORBIS_API_CONTENT)
+    print(f"    [CREATED] {api_path}")
 
 
 def configure_website_home_page(enable: bool = True):
@@ -2301,7 +3168,7 @@ def run():
 
     frappe.db.commit()
     print("\n" + "=" * 80)
-    print("  STEP 32 COMPLETE: PUBLIC ORBIS PORTAL IS ACTIVE AT http://localhost:8085/")
+    print("  STEP 32 COMPLETE: PUBLIC ORBIS PORTAL IS ACTIVE AT http://localhost:8080/")
     print("=" * 80)
 
 

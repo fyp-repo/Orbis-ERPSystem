@@ -9,13 +9,13 @@ This service acts as an asynchronous AI processing layer that communicates with 
 ## 1. Architecture Overview
 
 ```text
-[Frappe Desk SPA (http://localhost:8085)]
+[ERPNext Desk + ORB Assistant (http://localhost:8080)]
                │
                ▼ (Browser Fetch / CORS)
 [Orbis AI Backend (FastAPI :8000)]
        │                      │
        ▼ (Server-Side HTTPS)  ▼ (Server-Side REST / Token Auth)
-  [Groq Cloud API]       [ERPNext Backend (:8085)]
+  [Groq Cloud API]       [ERPNext Backend (:8080)]
 ```
 
 ### Why a Standalone FastAPI Microservice?
@@ -48,41 +48,32 @@ ai-backend/
 
 ---
 
-## 3. Setup Instructions (When Approved)
+## 3. Run ORB with the ERPNext Docker stack
 
-> [!NOTE]
-> Dependencies have **not** been installed and the service has **not** been started, adhering to strict review protocols.
-> Once approved, execute the following steps in your terminal:
+The repository's `frappe_docker/pwd.yml` builds the compatible ORB Frappe app and the AI service as part of the single `frappe_docker` Compose project. It keeps ERPNext on port `8080`, runs the AI API on port `8000`, and stores voice enrollment data in a named Docker volume.
 
-### Step 1: Create a Dedicated Python Virtual Environment
+Keep `ai-backend/.env` in place and populate its Groq and ERPNext API credentials. Do not copy `.env.example` over an existing `.env`.
+
+From the repository root:
+
 ```powershell
-cd E:\Orbis-ERP\ai-backend
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+docker compose -p frappe_docker -f frappe_docker/pwd.yml up -d --build
+docker exec frappe_docker-backend-1 bench --site frontend install-app orb_ai
+docker exec frappe_docker-backend-1 bench build --app orb_ai
+docker compose -p frappe_docker -f frappe_docker/pwd.yml restart backend frontend websocket ai-backend
 ```
 
-### Step 2: Install Foundation Dependencies
-```powershell
-pip install -r requirements.txt
-```
+Open `http://localhost:8080` and sign into the existing ERPNext site. The ORB button appears at the lower-right of the Desk. The microphone control starts browser speech recognition only after you press it.
 
-### Step 3: Configure Environment
-Copy `.env.example` to `.env` and fill in your placeholders:
-```powershell
-copy .env.example .env
-```
-
-### Step 4: Run the Development Server
-```powershell
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
+Check the API without sending a prompt to the language model at `http://localhost:8000/api/health`.
 
 ---
 
 ## 4. Endpoints Available in Foundation
 
 * **`GET /`**: Service verification index.
-* **`GET /api/health`**: Health status, target module verification (`Stock`), and operational readiness.
+* **`GET /api/health`**: Health status and configured integration checks.
+* **`POST /api/voice/text-query`**: Authenticated ERP chat and command endpoint used by the Desk assistant.
 
 ---
 
@@ -90,5 +81,6 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 * **Zero Secret Exposure**: No API keys, passwords, or salts exist in repository files or client-facing responses.
 * **Database Isolation**: The AI layer does **not** connect directly to MariaDB. It uses authenticated server-to-server REST interfaces.
-* **Single User & Stock Scope**: Configuration explicitly isolates the test environment to the designated user email and the `Stock` module.
+* **Frappe Session Validation**: The API verifies the signed ERPNext `sid` cookie; it does not trust a user ID supplied by the browser.
+* **Role Checks**: ERP tools apply the authenticated user's ERPNext roles and permissions before running an action.
 

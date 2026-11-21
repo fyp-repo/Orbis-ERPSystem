@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+voice_recordings/
+voice_profiles/
+.pytest_cache/
+tests/
+.git/

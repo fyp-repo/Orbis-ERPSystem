@@ -35,6 +35,7 @@ Welcome to the comprehensive technical documentation and guide for **ERPNext** (
 - **Asset Lifecycle Management**
 - **Project Tracking & Timesheets**
 - **Point of Sale (POS), Telephony, and Third-Party Integrations**
+- **ORB AI Assistant**: conversational ERP help and voice-dictated commands, connected through the isolated FastAPI service.
 - **Modern Banking SPA (React 19, Vite, Tailwind CSS)**
 
 ---
@@ -348,24 +349,21 @@ The Frappe community maintains official Docker images through [`frappe_docker`](
 #### Step 1: Install Prerequisites
 1. Install [Docker Desktop for Windows](https://docs.docker.com/desktop/install/windows-install/) (ensure WSL2 backend is enabled).
 
-#### Step 2: Clone and Launch Frappe Docker Demo
-In PowerShell or your terminal:
+#### Step 2: Build and Launch the Orbis Stack
+From the root of this repository, run:
 
 ```powershell
-# Clone the official docker repo
-git clone https://github.com/frappe/frappe_docker.git
-cd frappe_docker
-
-# Start the quick evaluation stack
-docker compose -f pwd.yml up -d
+docker compose -p frappe_docker -f frappe_docker/pwd.yml up -d --build
+docker exec frappe_docker-backend-1 bench --site frontend install-app orb_ai
+docker exec frappe_docker-backend-1 bench build --app orb_ai
+docker compose -p frappe_docker -f frappe_docker/pwd.yml restart backend frontend websocket ai-backend
 ```
 
 #### Step 3: Access ERPNext
-- Wait 2–3 minutes while the `create-site` container automatically initializes the MariaDB database, runs migrations, and creates your site.
+- The stack keeps its existing named database/site volumes and adds the ORB Frappe app plus the AI API service.
 - Open your browser at: **`http://localhost:8080`**
-- **Default Credentials**:
-  - **Username**: `Administrator`
-  - **Password**: `admin`
+- Sign in with your existing ERPNext account. The ORB launcher appears in the lower-right corner of Desk.
+- Check the AI service at **`http://localhost:8000/api/health`**.
 
 ---
 

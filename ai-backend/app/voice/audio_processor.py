@@ -75,6 +75,9 @@ class AudioProcessor:
                     resampled_frames = resampler.resample(frame)
                     for rf in resampled_frames:
                         frames.append(rf.to_ndarray())
+                # Flush tail frames from PyAV resampler
+                for rf in resampler.resample(None):
+                    frames.append(rf.to_ndarray())
                 if not frames:
                     raise ValueError("No audio frames decoded")
                 data = np.concatenate(frames, axis=1).squeeze()
@@ -93,10 +96,43 @@ class AudioProcessor:
             data = scipy.signal.resample(data, target_length).astype(np.float32)
             sr = cls.TARGET_SAMPLE_RATE
 
-        # Normalize amplitude safely
-        max_val = np.max(np.abs(data))
-        if max_val > 0.001:
-            data = data / max_val * 0.95
+        # 1. Remove DC bias (voltage offset common in laptop/USB microphones)
+        data = data - np.mean(data)
+
+        # 2. 75Hz High-pass Butterworth filter (eliminates 50/60Hz mains hum, laptop fan vibration, handling thumps)
+        try:
+            import scipy.signal
+            sos = scipy.signal.butter(2, 75, btype="highpass", fs=cls.TARGET_SAMPLE_RATE, output="sos")
+            data = scipy.signal.sosfilt(sos, data).astype(np.float32)
+        except Exception:
+            pass
+
+        # 3. Conservative spectral gate for stationary room/fan noise. Estimate a
+        # per-frequency noise floor from the quietest 20% of short-time frames.
+        # This is suppression, not source separation; the verifier still fails closed.
+        try:
+            import scipy.signal
+            original_length = len(data)
+            _, _, z = scipy.signal.stft(data, fs=cls.TARGET_SAMPLE_RATE, nperseg=512, noverlap=384)
+            magnitude = np.abs(z)
+            floor = np.percentile(magnitude, 20, axis=1, keepdims=True)
+            cleaned = np.maximum(magnitude - floor * 1.25, magnitude * 0.12)
+            _, cleaned_audio = scipy.signal.istft(cleaned * np.exp(1j * np.angle(z)), fs=cls.TARGET_SAMPLE_RATE, nperseg=512, noverlap=384)
+            data = cleaned_audio[:original_length].astype(np.float32)
+            if len(data) < original_length:
+                data = np.pad(data, (0, original_length - len(data))).astype(np.float32)
+        except Exception:
+            pass
+
+        # 4. RMS-based amplitude normalization with soft tanh limiting to preserve harmonic ratios
+        rms = float(np.sqrt(np.mean(np.square(data))))
+        if rms > 1e-4:
+            data = data * (0.08 / rms)
+            data = np.tanh(data).astype(np.float32)
+        else:
+            max_val = np.max(np.abs(data))
+            if max_val > 0.001:
+                data = (data / max_val * 0.95).astype(np.float32)
 
         return data.astype(np.float32), sr
 
@@ -158,10 +194,17 @@ class AudioProcessor:
                 if timestamps:
                     total_speech_samples = sum(ts["end"] - ts["start"] for ts in timestamps)
                     speech_ratio = float(total_speech_samples / len(audio_float32))
-                    start_sample = max(0, timestamps[0]["start"] - int(self.TARGET_SAMPLE_RATE * 0.15))
-                    end_sample = min(len(audio_float32), timestamps[-1]["end"] + int(self.TARGET_SAMPLE_RATE * 0.15))
-                    trimmed = audio_float32[start_sample:end_sample]
                     has_speech = speech_ratio > 0.05
+                    # When multiple speech intervals exist or speech is separated by long pauses,
+                    # collect active speech chunks to eliminate dead air / fan hum intervals
+                    if len(timestamps) > 1:
+                        speech_tensor = collect_chunks(timestamps, tensor)
+                        chunks_audio = speech_tensor.numpy().astype(np.float32)
+                        trimmed = chunks_audio if len(chunks_audio) >= 4000 else audio_float32
+                    else:
+                        start_sample = max(0, timestamps[0]["start"] - int(self.TARGET_SAMPLE_RATE * 0.15))
+                        end_sample = min(len(audio_float32), timestamps[-1]["end"] + int(self.TARGET_SAMPLE_RATE * 0.15))
+                        trimmed = audio_float32[start_sample:end_sample]
                 else:
                     speech_ratio = 0.0
                     has_speech = False
@@ -174,6 +217,7 @@ class AudioProcessor:
                     "duration_seconds": duration,
                     "trimmed_duration_seconds": float(len(trimmed) / self.TARGET_SAMPLE_RATE),
                     "vad_engine": "Silero VAD",
+                    "speech_segments": [{"start": int(ts["start"]), "end": int(ts["end"])} for ts in timestamps],
                 }
             except Exception:
                 pass
@@ -218,6 +262,7 @@ class AudioProcessor:
             "duration_seconds": duration,
             "trimmed_duration_seconds": float(len(trimmed) / self.TARGET_SAMPLE_RATE),
             "vad_engine": "WebRTC VAD (fallback)",
+            "speech_segments": [],
         }
 
     @staticmethod

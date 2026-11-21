@@ -23,13 +23,13 @@ class Settings(BaseSettings):
 
     # Allowed CORS Origins
     cors_origins: List[str] = Field(
-        default=["http://localhost:8085", "http://127.0.0.1:8085"],
+        default=["http://localhost:8080", "http://127.0.0.1:8080"],
         alias="CORS_ORIGINS",
     )
 
     # ERPNext Backend Target (Server-Side Only)
     erpnext_base_url: str = Field(
-        default="http://localhost:8085", alias="ERPNEXT_BASE_URL"
+        default="http://localhost:8080", alias="ERPNEXT_BASE_URL"
     )
     erpnext_api_key: str = Field(default="", alias="ERPNEXT_API_KEY")
     erpnext_api_secret: str = Field(default="", alias="ERPNEXT_API_SECRET")
@@ -52,8 +52,11 @@ class Settings(BaseSettings):
     orbis_voice_similarity_threshold: float = Field(
         default=0.68, alias="ORBIS_VOICE_SIMILARITY_THRESHOLD"
     )
+    orbis_voice_ambiguity_margin: float = Field(
+        default=0.03, alias="ORBIS_VOICE_AMBIGUITY_MARGIN"
+    )
     vad_endpoint_silence_seconds: int = Field(
-        default=10, alias="VAD_ENDPOINT_SILENCE_SECONDS"
+        default=5, alias="VAD_ENDPOINT_SILENCE_SECONDS"
     )
 
     # Administrative Maintenance & Scope Boundaries

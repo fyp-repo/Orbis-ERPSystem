@@ -1,6 +1,9 @@
 services:
   backend:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
+    build:
+      context: ../orb_ai
+      dockerfile: Dockerfile.frappe
     networks:
       - frappe_network
     deploy:
@@ -19,7 +22,7 @@ services:
         condition: service_completed_successfully
 
   configurator:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -48,7 +51,7 @@ services:
       - logs:/home/frappe/frappe-bench/logs
 
   create-site:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -82,6 +85,7 @@ services:
           echo "Site frontend already exists, skipping creation";
         else
           bench new-site --mariadb-user-host-login-scope='%' --admin-password=admin --db-root-username=root --db-root-password=admin --install-app erpnext --set-default frontend;
+          bench --site frontend install-app orb_ai;
         fi;
 
   db:
@@ -108,7 +112,7 @@ services:
       - db-data:/var/lib/mysql
 
   frontend:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     depends_on:
@@ -132,10 +136,10 @@ services:
       - sites:/home/frappe/frappe-bench/sites
       - logs:/home/frappe/frappe-bench/logs
     ports:
-      - "8085:8080"
+      - "8080:8080"
 
   queue-long:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -157,7 +161,7 @@ services:
         condition: service_completed_successfully
 
   queue-short:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -179,7 +183,7 @@ services:
         condition: service_completed_successfully
 
   redis-queue:
-    image: redis:6.2-alpine
+    image: redis:8-alpine
     networks:
       - frappe_network
     deploy:
@@ -197,7 +201,7 @@ services:
         condition: on-failure
 
   scheduler:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -214,7 +218,7 @@ services:
         condition: service_completed_successfully
 
   websocket:
-    image: frappe/erpnext:v16.51.0
+    image: orbis/erpnext:v16.51.0
     networks:
       - frappe_network
     deploy:
@@ -233,11 +237,34 @@ services:
       configurator:
         condition: service_completed_successfully
 
+  ai-backend:
+    image: orbis/ai-backend:local
+    build:
+      context: ../ai-backend
+      dockerfile: Dockerfile
+    networks:
+      - frappe_network
+    env_file:
+      - ../ai-backend/.env
+    environment:
+      AI_SERVICE_HOST: "0.0.0.0"
+      AI_SERVICE_PORT: "8000"
+      ERPNEXT_BASE_URL: "http://frontend:8080"
+      CORS_ORIGINS: '["http://localhost:8080","http://127.0.0.1:8080"]'
+      ORBIS_DATA_DIR: "/app/data"
+    ports:
+      - "8000:8000"
+    volumes:
+      - orb-ai-data:/app/data
+    depends_on:
+      - backend
+
 volumes:
   db-data:
   redis-queue-data:
   sites:
   logs:
+  orb-ai-data:
 
 networks:
   frappe_network:

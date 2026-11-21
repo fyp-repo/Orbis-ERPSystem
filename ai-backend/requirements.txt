@@ -16,6 +16,11 @@ requests>=2.32.0,<3.0.0
 # LLM Inference (Groq Cloud)
 # Note: Ollama is accessed directly via local HTTP REST (http://localhost:11434)
 groq>=0.15.0,<1.0.0
+dspy>=3.4.1,<3.5.0
+langchain-core>=1.0.0,<2.0.0
+langgraph>=1.0.0,<2.0.0
+mem0ai>=0.1.0,<1.0.0
+fastembed>=0.7.0,<1.0.0
 
 # Audio I/O & Signal Processing
 numpy>=1.26.0,<3.0.0
@@ -29,7 +34,8 @@ torchaudio>=2.7.0,<3.0.0
 onnxruntime>=1.14.0,<2.0.0
 
 # Voice Processing Pipeline
-openwakeword>=0.6.0,<1.0.0
+# openwakeword is not currently used by the backend and requires tflite-runtime,
+# which has no wheel for all supported Python versions.
 webrtcvad-wheels>=2.0.14,<3.0.0
 faster-whisper>=1.0.0,<2.0.0
 speechbrain>=1.0.0,<2.0.0
