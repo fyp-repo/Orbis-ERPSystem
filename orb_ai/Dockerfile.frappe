@@ -1,5 +1,12 @@
 FROM frappe/erpnext:v16.51.0
 
+# Patch nginx template to use Docker DNS resolver (127.0.0.11) with dynamic
+# upstream variables. This prevents 502 Bad Gateway after container restarts
+# when the backend container gets a new internal IP address.
+USER root
+COPY nginx/frappe.conf.template /templates/nginx/frappe.conf.template
+RUN chmod 644 /templates/nginx/frappe.conf.template && chown -R frappe:0 /templates/nginx /etc/nginx/conf.d
+
 USER frappe
 WORKDIR /home/frappe/frappe-bench
 

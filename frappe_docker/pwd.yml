@@ -8,7 +8,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     volumes:
       - sites:/home/frappe/frappe-bench/sites
       - logs:/home/frappe/frappe-bench/logs
@@ -100,7 +100,7 @@ services:
       retries: 5
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - --character-set-server=utf8mb4
       - --collation-server=utf8mb4_unicode_ci
@@ -120,7 +120,7 @@ services:
       - backend
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - nginx-entrypoint.sh
     environment:
@@ -136,7 +136,7 @@ services:
       - sites:/home/frappe/frappe-bench/sites
       - logs:/home/frappe/frappe-bench/logs
     ports:
-      - "8080:8080"
+      - "8085:8080"
 
   queue-long:
     image: orbis/erpnext:v16.51.0
@@ -144,7 +144,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - bench
       - worker
@@ -166,7 +166,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - bench
       - worker
@@ -188,7 +188,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     volumes:
       - redis-queue-data:/data
 
@@ -198,7 +198,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
 
   scheduler:
     image: orbis/erpnext:v16.51.0
@@ -206,7 +206,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - bench
       - schedule
@@ -223,7 +223,7 @@ services:
       - frappe_network
     deploy:
       restart_policy:
-        condition: on-failure
+        condition: any
     command:
       - node
       - /home/frappe/frappe-bench/apps/frappe/socketio.js

@@ -33,6 +33,12 @@ app.include_router(health.router, prefix="/api")
 app.include_router(voice.router, prefix="/api")
 
 
+@app.on_event("startup")
+async def on_startup():
+    from app.ai.model_router import log_ai_runtime_configuration
+    log_ai_runtime_configuration()
+
+
 @app.get("/", summary="Root Index")
 async def root():
     return {

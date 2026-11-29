@@ -34,12 +34,30 @@ class Settings(BaseSettings):
     erpnext_api_key: str = Field(default="", alias="ERPNEXT_API_KEY")
     erpnext_api_secret: str = Field(default="", alias="ERPNEXT_API_SECRET")
 
-    # LLM Provider Selection: "groq", "ollama", or "auto" (Groq with Ollama fallback)
+    # LLM Provider Selection: "openrouter", "groq", "ollama", or "auto"
     llm_provider: str = Field(default="auto", alias="LLM_PROVIDER")
+
+    # OpenRouter Cloud LLM Configuration (Server-Side Only)
+    openrouter_api_key: str = Field(default="", alias="OPENROUTER_API_KEY")
+    openrouter_base_url: str = Field(
+        default="https://openrouter.ai/api/v1", alias="OPENROUTER_BASE_URL"
+    )
+    openrouter_model: str = Field(
+        default="nvidia/nemotron-3-ultra-550b-a55b:free", alias="OPENROUTER_MODEL"
+    )
+    openrouter_fallback_model: str = Field(
+        default="google/gemma-4-31b-it:free", alias="OPENROUTER_FALLBACK_MODEL"
+    )
+    openrouter_tertiary_model: str = Field(
+        default="openrouter/free", alias="OPENROUTER_TERTIARY_MODEL"
+    )
 
     # Groq Cloud LLM Configuration (Server-Side Only)
     groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
     groq_model: str = Field(default="llama-3.3-70b-versatile", alias="GROQ_MODEL")
+    groq_secondary_model: str = Field(
+        default="llama-3.1-8b-instant", alias="GROQ_SECONDARY_MODEL"
+    )
 
     # Local Ollama LLM Configuration (Server-Side Only)
     ollama_base_url: str = Field(

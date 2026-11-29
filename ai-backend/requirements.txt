@@ -36,6 +36,7 @@ onnxruntime>=1.14.0,<2.0.0
 # Voice Processing Pipeline
 # openwakeword is not currently used by the backend and requires tflite-runtime,
 # which has no wheel for all supported Python versions.
+av>=14.0.0,<20.0.0
 webrtcvad-wheels>=2.0.14,<3.0.0
 faster-whisper>=1.0.0,<2.0.0
 speechbrain>=1.0.0,<2.0.0

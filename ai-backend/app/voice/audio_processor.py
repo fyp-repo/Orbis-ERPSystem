@@ -107,28 +107,16 @@ class AudioProcessor:
         except Exception:
             pass
 
-        # 3. Conservative spectral gate for stationary room/fan noise. Estimate a
-        # per-frequency noise floor from the quietest 20% of short-time frames.
-        # This is suppression, not source separation; the verifier still fails closed.
-        try:
-            import scipy.signal
-            original_length = len(data)
-            _, _, z = scipy.signal.stft(data, fs=cls.TARGET_SAMPLE_RATE, nperseg=512, noverlap=384)
-            magnitude = np.abs(z)
-            floor = np.percentile(magnitude, 20, axis=1, keepdims=True)
-            cleaned = np.maximum(magnitude - floor * 1.25, magnitude * 0.12)
-            _, cleaned_audio = scipy.signal.istft(cleaned * np.exp(1j * np.angle(z)), fs=cls.TARGET_SAMPLE_RATE, nperseg=512, noverlap=384)
-            data = cleaned_audio[:original_length].astype(np.float32)
-            if len(data) < original_length:
-                data = np.pad(data, (0, original_length - len(data))).astype(np.float32)
-        except Exception:
-            pass
-
-        # 4. RMS-based amplitude normalization with soft tanh limiting to preserve harmonic ratios
+        # 3. RMS-based amplitude normalization.
+        # NOTE: np.tanh() was removed (audit P1). It applied a non-linear, RMS-dependent
+        # compression that produced measurably different waveform shapes at different recording
+        # levels, causing ECAPA-TDNN embeddings to be inconsistent between enrollment and
+        # verification sessions even for the same speaker. np.clip() is a linear, reproducible
+        # ceiling that is safe for all downstream consumers (VAD, STT, ECAPA).
         rms = float(np.sqrt(np.mean(np.square(data))))
         if rms > 1e-4:
             data = data * (0.08 / rms)
-            data = np.tanh(data).astype(np.float32)
+            data = np.clip(data, -1.0, 1.0).astype(np.float32)
         else:
             max_val = np.max(np.abs(data))
             if max_val > 0.001:

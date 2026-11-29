@@ -193,8 +193,22 @@ class TestVoicePipeline(unittest.TestCase):
         self.assertEqual(res["error_code"], "AUTH_FAILED")
 
     def test_11_rbac_permission_check(self):
-        """Tests RBAC validation for Administrator."""
-        self.assertTrue(check_user_stock_permission("Administrator"))
+        """Tests RBAC validation for Administrator with verified session and mandatory session enforcement."""
+        mock_session = {"is_authenticated": True, "user": "Administrator", "roles": ["Administrator"]}
+        mock_resp = unittest.mock.MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.json.return_value = {
+            "message": {
+                "user": "Administrator",
+                "permissions": {"Bin": True, "Item": True, "Warehouse": True, "Stock Ledger Entry": True},
+            }
+        }
+        with patch("app.core.security.verify_erpnext_session", return_value=mock_session), \
+             patch("requests.post", return_value=mock_resp):
+            self.assertTrue(check_user_stock_permission("Administrator", session_id="test_admin_sid").allowed)
+
+        # Mandatory session enforcement: without verified session, access must be strictly denied
+        self.assertFalse(check_user_stock_permission("Administrator", session_id=None).allowed)
 
     # 5. Intent Routing & ERPNext Stock API
     def test_12_intent_parser_and_stock_execution(self):
@@ -319,6 +333,46 @@ class TestVoicePipeline(unittest.TestCase):
             self.assertTrue(result["is_ambiguous"])
             self.assertFalse(result["is_identified"])
             self.assertEqual(len(result["ambiguous_candidates"]), 2)
+            del verifier
+            import gc
+            gc.collect()
+
+    def test_23_get_user_embedding_normalization_and_writeability(self):
+        """Tests that get_user_embedding returns a unit-norm, writable float32 array matching get_all_active_profiles."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            verifier = SpeakerVerifier(db_path=Path(temp_dir) / "profiles.db", threshold=0.68)
+            # Raw un-normalized embedding (scale = 3.5)
+            raw = np.random.RandomState(42).randn(192).astype(np.float32) * 3.5
+            conn = sqlite3.connect(verifier.db_path)
+            try:
+                conn.execute(
+                    "INSERT INTO voice_profiles (user_id, embedding, is_active) VALUES (?, ?, 1)",
+                    ("test-writeable@orbis.erp", raw.tobytes()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            emb = verifier.get_user_embedding("test-writeable@orbis.erp")
+            self.assertIsNotNone(emb)
+            self.assertEqual(len(emb), 192)
+            self.assertEqual(emb.dtype, np.float32)
+            # 1. Normalization verification
+            self.assertAlmostEqual(float(np.linalg.norm(emb)), 1.0, places=4)
+            # 2. Writable buffer check (must not raise ValueError: assignment destination is read-only)
+            emb[0] = 999.0
+            self.assertEqual(emb[0], 999.0)
+            # 3. Consistency with get_all_active_profiles()
+            all_profiles = verifier.get_all_active_profiles()
+            profile_emb = all_profiles.get("test-writeable@orbis.erp")
+            self.assertIsNotNone(profile_emb)
+            self.assertEqual(profile_emb.dtype, np.float32)
+            self.assertAlmostEqual(float(np.linalg.norm(profile_emb)), 1.0, places=4)
+            expected_norm = raw / np.linalg.norm(raw)
+            sim = verifier.compute_similarity(profile_emb, expected_norm)
+            self.assertAlmostEqual(sim, 1.0, places=4)
+            # 4. Non-existent user returns None
+            self.assertIsNone(verifier.get_user_embedding("nonexistent@orbis.erp"))
             del verifier
             import gc
             gc.collect()

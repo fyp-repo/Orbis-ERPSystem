@@ -8,6 +8,7 @@ Persists profiles in local SQLite database (voice_profiles.db).
 """
 
 import os
+import shutil
 import sqlite3
 import logging
 import numpy as np
@@ -25,6 +26,85 @@ DB_PATH = DATA_DIR / "voice_profiles.db"
 LOCAL_ECAPA_DIR = AI_BACKEND_DIR / "models" / "ecapa"
 
 
+def _count_profiles_in_db(path: Path) -> int:
+    """Safely checks how many active profiles are in an SQLite database file."""
+    if not path.is_file():
+        return 0
+    try:
+        with sqlite3.connect(path) as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='voice_profiles'")
+            if not cursor.fetchone():
+                return 0
+            cursor.execute("SELECT COUNT(*) FROM voice_profiles WHERE is_active = 1")
+            row = cursor.fetchone()
+            return int(row[0]) if row else 0
+    except Exception:
+        return 0
+
+
+def resolve_voice_db_path(custom_path: Optional[Path] = None) -> Path:
+    """
+    Robustly resolves the authoritative voice_profiles.db path without risking profile loss.
+    Candidate resolution order:
+    1. Explicit custom_path if provided.
+    2. Candidate locations:
+       - DATA_DIR / "voice_profiles.db"
+       - AI_BACKEND_DIR / "voice_profiles.db"
+       - AI_BACKEND_DIR / "data" / "voice_profiles.db"
+    3. If any database contains active enrolled voice profiles, select the one with active profiles.
+       If one has profiles and another is empty or missing, synchronize the populated database
+       so profiles are preserved regardless of future working directory or ORBIS_DATA_DIR changes.
+    4. Defaults to DATA_DIR / "voice_profiles.db".
+    """
+    if custom_path is not None and str(custom_path) != str(DB_PATH):
+        p = Path(custom_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        return p
+
+    candidates = [
+        DATA_DIR / "voice_profiles.db",
+        AI_BACKEND_DIR / "voice_profiles.db",
+        AI_BACKEND_DIR / "data" / "voice_profiles.db",
+    ]
+    seen = set()
+    unique_candidates = []
+    for c in candidates:
+        try:
+            resolved = c.resolve()
+        except Exception:
+            resolved = c
+        if resolved not in seen:
+            seen.add(resolved)
+            unique_candidates.append(c)
+
+    best_path = unique_candidates[0]
+    max_profiles = -1
+
+    for cand in unique_candidates:
+        if cand.is_file():
+            count = _count_profiles_in_db(cand)
+            if count > max_profiles:
+                max_profiles = count
+                best_path = cand
+
+    # If the chosen best_path has profiles, sync to other existing candidate directories if empty
+    if max_profiles > 0 and best_path.is_file():
+        for cand in unique_candidates:
+            if cand != best_path:
+                cand_count = _count_profiles_in_db(cand)
+                if cand_count == 0:
+                    try:
+                        cand.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(best_path, cand)
+                        logger.info("Synchronized voice_profiles.db from '%s' to '%s'", best_path, cand)
+                    except Exception as e:
+                        logger.warning("Could not sync voice_profiles.db to '%s': %s", cand, e)
+
+    best_path.parent.mkdir(parents=True, exist_ok=True)
+    return best_path
+
+
 class SpeakerVerifier:
     """Manages voice biometrics, ECAPA-TDNN feature extraction, and speaker matching."""
 
@@ -38,11 +118,11 @@ class SpeakerVerifier:
 
     def __init__(
         self,
-        db_path: Path = DB_PATH,
+        db_path: Optional[Path] = None,
         threshold: Optional[float] = None,
         margin: Optional[float] = None,
     ):
-        self.db_path = db_path
+        self.db_path = resolve_voice_db_path(db_path)
         self.threshold = (
             threshold
             if threshold is not None
@@ -55,6 +135,14 @@ class SpeakerVerifier:
         )
         self._init_db()
         self._ensure_ecapa_loaded()
+        active_count = len(self.list_enrolled_users())
+        logger.info(
+            "SpeakerVerifier initialized: db_path='%s', active_profiles=%d, threshold=%.2f, margin=%.2f",
+            self.db_path,
+            active_count,
+            self.threshold,
+            self.margin,
+        )
 
     @property
     def biometric_engine(self) -> str:
@@ -207,18 +295,97 @@ class SpeakerVerifier:
         """Retrieves normalized 192-dim ECAPA embedding for a specific user from database."""
         if not user_id:
             return None
+        clean_id = user_id.strip()
         with sqlite3.connect(self.db_path) as conn:
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT embedding FROM voice_profiles WHERE lower(user_id) = lower(?) AND is_active = 1",
-                (user_id.strip(),),
+                (clean_id,),
             )
             row = cursor.fetchone()
+            if not row and "@" in clean_id:
+                # Also try username prefix (e.g. hr.manager from hr.manager@orbis.test)
+                prefix = clean_id.split("@")[0]
+                cursor.execute(
+                    "SELECT embedding FROM voice_profiles WHERE lower(user_id) = lower(?) AND is_active = 1",
+                    (prefix,),
+                )
+                row = cursor.fetchone()
+            elif not row and "@" not in clean_id:
+                # Also try user with domain (e.g. clean_id@orbis.test)
+                cursor.execute(
+                    "SELECT embedding FROM voice_profiles WHERE lower(user_id) LIKE lower(?) AND is_active = 1",
+                    (f"{clean_id}@%",),
+                )
+                row = cursor.fetchone()
+
             if row and row[0]:
-                emb = np.frombuffer(row[0], dtype=np.float32)
-                if len(emb) == self._embedding_dimension:
-                    return emb
+                emb = np.frombuffer(row[0], dtype=np.float32).copy()
+                if emb.size == self._embedding_dimension and np.all(np.isfinite(emb)):
+                    norm = np.linalg.norm(emb)
+                    if norm > 1e-6:
+                        return (emb / norm).astype(np.float32)
+                    logger.warning("Skipping zero-norm stored voice embedding for user '%s'", user_id)
         return None
+
+    def is_user_enrolled(self, user_id: str) -> bool:
+        """Checks if an active voice profile exists for the specified ERPNext user."""
+        return self.get_user_embedding(user_id) is not None
+
+    def verify_speaker(self, user_id: str, audio_float32: np.ndarray) -> Dict[str, Any]:
+        """
+        Performs 1:1 biometric speaker verification for a specific ERPNext user.
+        Compares incoming audio embedding directly against user's stored voice profile.
+        """
+        if not self._model_loaded:
+            return {
+                "is_verified": False,
+                "user_id": user_id,
+                "score": 0.0,
+                "threshold": self.threshold,
+                "error": f"ECAPA-TDNN offline: {self._model_load_error}",
+                "biometric_engine": self.biometric_engine,
+            }
+
+        profile_emb = self.get_user_embedding(user_id)
+        if profile_emb is None:
+            return {
+                "is_verified": False,
+                "user_id": user_id,
+                "score": 0.0,
+                "threshold": self.threshold,
+                "not_enrolled": True,
+                "error": f"No enrolled voice profile found for user '{user_id}'.",
+                "biometric_engine": self.biometric_engine,
+            }
+
+        try:
+            incoming_emb = self.extract_embedding(audio_float32)
+        except Exception as e:
+            return {
+                "is_verified": False,
+                "user_id": user_id,
+                "score": 0.0,
+                "threshold": self.threshold,
+                "error": f"Embedding extraction failed: {e}",
+                "biometric_engine": self.biometric_engine,
+            }
+
+        score = float(self.cosine_similarity(incoming_emb, profile_emb))
+        is_verified = bool(score >= self.threshold)
+
+        logger.info(
+            f"[SpeakerVerifier] 1:1 verify_speaker user='{user_id}' score={score:.4f} threshold={self.threshold:.4f} verified={is_verified}"
+        )
+
+        return {
+            "is_verified": is_verified,
+            "user_id": user_id,
+            "score": round(score, 4),
+            "threshold": self.threshold,
+            "biometric_engine": self.biometric_engine,
+            "embedding_dimension": self._embedding_dimension,
+        }
 
     def identify_speaker(self, audio_float32: np.ndarray) -> Dict[str, Any]:
         """
@@ -487,7 +654,7 @@ class SpeakerVerifier:
             cursor = conn.cursor()
             cursor.execute("SELECT user_id, embedding FROM voice_profiles WHERE is_active = 1")
             for user_id, blob in cursor.fetchall():
-                emb = np.frombuffer(blob, dtype=np.float32)
+                emb = np.frombuffer(blob, dtype=np.float32).copy()
                 if emb.size != self._embedding_dimension or not np.all(np.isfinite(emb)):
                     logger.warning("Skipping invalid stored voice embedding for profile '%s'", user_id)
                     continue
@@ -495,7 +662,7 @@ class SpeakerVerifier:
                 if norm <= 1e-6:
                     logger.warning("Skipping zero-norm stored voice embedding for profile '%s'", user_id)
                     continue
-                emb = emb / norm
+                emb = (emb / norm).astype(np.float32)
                 profiles[user_id] = emb
         return profiles
 

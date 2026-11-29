@@ -10,10 +10,32 @@ import numpy as np
 from faster_whisper import WhisperModel
 
 # Common wake word trigger patterns for "Orbis"
+# NOTE (audit P4): Removed "all\s+this" and "or\s+this" — they matched common English phrases
+# and caused frequent false wake-word detections on unrelated speech.
 WAKE_PATTERNS = [
-    re.compile(r"\b(orbis|orbi|albis|orbiss|aurbis|orvis|or\s+be|orb\s+is|all\s+this)\b", re.IGNORECASE),
+    re.compile(r"\b(orbis|orbi|albis|orbiss|aurbis|orvis|or\s+be|orb\s+is)\b", re.IGNORECASE),
     re.compile(r"\b(hey|hi|hello|ok|activate|wake)\s+(orbis|orbi|albis|or\s+be|orb\s+is)\b", re.IGNORECASE),
 ]
+
+# Common speech-to-text acoustic & phonetic misrecognitions for automotive components
+KNOWN_PHONETIC_CORRECTIONS = [
+    (re.compile(r"\b(?:shields?\s+classes|shields?\s+glass|shield\s+glass|wind\s+shields?\s+glass|wind\s+shield)\b", re.IGNORECASE), "Windshield Glass"),
+    (re.compile(r"\b(?:car\s+bumpers?)\b", re.IGNORECASE), "Car-Bumper"),
+    (re.compile(r"\b(?:steering\s+wheels?)\b", re.IGNORECASE), "Steering Wheel"),
+    (re.compile(r"\b(?:break\s+assembly)\b", re.IGNORECASE), "Brake Assembly"),
+    (re.compile(r"\b(?:side\s+mirrors?)\b", re.IGNORECASE), "Side Mirrors"),
+    (re.compile(r"\b(?:rear\s+window\s+glass)\b", re.IGNORECASE), "Rear Window Glass"),
+]
+
+
+def normalize_spoken_transcript(text: str) -> str:
+    """Normalizes phonetic variations and acoustic errors in transcribed speech."""
+    if not text:
+        return ""
+    normalized = text
+    for pattern, replacement in KNOWN_PHONETIC_CORRECTIONS:
+        normalized = pattern.sub(replacement, normalized)
+    return normalized
 
 
 class STTEngine:
@@ -53,19 +75,28 @@ class STTEngine:
             language="en",
             vad_filter=False,  # Already filtered by our VAD
             word_timestamps=False,
-            initial_prompt="Orbis ERP, Orbis AI voice assistant. Commands: check store levels, stock balance, inventory, sales orders, purchase orders, work orders.",
+            initial_prompt=(
+                "Orbis ERP AI voice assistant for Orbis Car Manufacturing. "
+                "Automotive Items: Windshield Glass, Car-Bumper, Steering Wheel, Headlights, Side Mirrors, "
+                "Brake Assembly, Battery Pack, Aluminium Sheet, Rear Window Glass, Side Window Glass. "
+                "Departments: Manufacturing, Quality, Sales, Purchase, Human Resources, Finance, Accounts, Stores. "
+                "Commands: check stock balance, list departments, list suppliers, show purchase orders, stop speaking."
+            ),
         )
 
         full_text = " ".join([seg.text.strip() for seg in segments]).strip()
+        raw_text = full_text
+        normalized_text = normalize_spoken_transcript(full_text)
         
         # Check wake word presence
-        has_wake_word = self.has_wake_word(full_text)
+        has_wake_word = self.has_wake_word(normalized_text)
 
         # Strip wake-word prefix from query so "Orbis check stock" becomes "check stock"
-        clean_text = self.strip_wake_word(full_text)
+        clean_text = self.strip_wake_word(normalized_text)
 
         return {
-            "text": full_text,
+            "text": normalized_text,
+            "raw_text": raw_text,
             "clean_query": clean_text,
             "has_wake_word": has_wake_word,
             "language": info.language,
@@ -85,8 +116,9 @@ class STTEngine:
         if not text:
             return ""
         # Remove patterns like "Hey Orbis", "Orbis", "or be", "orb is" from beginning
+        # NOTE (audit P4): Removed "or\s+this" and "all\s+this" to match WAKE_PATTERNS cleanup.
         cleaned = re.sub(
-            r"^(hey|hi|hello|ok|activate)?\s*(orbis|orbi|albis|orbiss|or\s+be|orb\s+is|or\s+this|all\s+this)[,\s]*",
+            r"^(hey|hi|hello|ok|activate)?\s*(orbis|orbi|albis|orbiss|or\s+be|orb\s+is)[,\s]*",
             "",
             text,
             flags=re.IGNORECASE,

@@ -14,6 +14,8 @@ from app.ai.signatures import (
     IntentUnderstanding,
     IdentityUnderstanding,
     ERPNextQueryPlanning,
+    DynamicERPQueryPlanning,
+    DynamicCRUDPlanning,
     ResponseGeneration,
 )
 
@@ -89,6 +91,48 @@ class QueryPlanningModule(dspy.Module):
             authenticated_user=authenticated_user,
             available_tools=available_tools,
             permission_context=permission_context,
+            conversation_history=conversation_history or "None",
+        )
+
+
+class DynamicQueryPlanningModule(dspy.Module):
+    """DSPy module for dynamically resolving canonical DocType, filters, and fields from natural language."""
+
+    def __init__(self):
+        super().__init__()
+        self.predict_dynamic_plan = dspy.Predict(DynamicERPQueryPlanning)
+
+    def forward(
+        self,
+        question: str,
+        user_identity: str,
+        permission_context: str,
+        conversation_history: str = "",
+    ):
+        return self.predict_dynamic_plan(
+            question=question,
+            user_identity=user_identity,
+            permission_context=permission_context,
+            conversation_history=conversation_history or "None",
+        )
+
+
+class DynamicCRUDPlanningModule(dspy.Module):
+    """DSPy module for parsing CRUD operations (create, update, delete) and proposed data."""
+
+    def __init__(self):
+        super().__init__()
+        self.predict_crud = dspy.Predict(DynamicCRUDPlanning)
+
+    def forward(
+        self,
+        instruction: str,
+        user_identity: str,
+        conversation_history: str = "",
+    ):
+        return self.predict_crud(
+            instruction=instruction,
+            user_identity=user_identity,
             conversation_history=conversation_history or "None",
         )
 

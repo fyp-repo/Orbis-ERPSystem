@@ -53,6 +53,55 @@ class ERPNextQueryPlanning(dspy.Signature):
     arguments_json: str = dspy.OutputField(desc="JSON dictionary of tool arguments, e.g. {'item_code': 'Steel Sheet'}")
 
 
+class DynamicERPQueryPlanning(dspy.Signature):
+    """
+    Dynamically analyzes an arbitrary natural language ERP query and plans the target DocType, filters, and fields.
+    Resolves:
+    - action: 'query_resource', 'create_resource', 'update_resource', 'delete_resource', 'check_stock', 'who_am_i', 'what_can_i_do', 'general_conversation', or 'unsupported_operation'
+    - target_doctype: Canonical DocType name (e.g. 'Purchase Invoice', 'Sales Order', 'Delivery Note', 'Purchase Receipt', 'Supplier', 'Customer', 'Department', 'Employee')
+    - filters_json: JSON dictionary or list of filters (e.g. '{"status": "Draft"}', '{"supplier": "Steel"}')
+    - fields_json: JSON list of requested fields, or '[]' for default fields
+    - order_by: Sorting specification, e.g. 'posting_date desc', 'grand_total desc', or empty ''
+    - limit: Integer maximum records (1-50, default 10)
+    - requires_live_data: 'True' for ERP queries, 'False' for greetings / general conceptual questions
+    """
+    question: str = dspy.InputField(desc="The user's natural language question")
+    user_identity: str = dspy.InputField(desc="Authenticated user ID and roles")
+    permission_context: str = dspy.InputField(desc="Permitted modules and operations")
+    conversation_history: str = dspy.InputField(desc="Recent conversation turns")
+
+    action: str = dspy.OutputField(desc="query_resource, create_resource, update_resource, delete_resource, check_stock, who_am_i, what_can_i_do, general_conversation, or unsupported_operation")
+    target_doctype: str = dspy.OutputField(desc="Canonical ERPNext DocType name, e.g. 'Purchase Invoice', 'Sales Order', 'Delivery Note', 'Department'")
+    filters_json: str = dspy.OutputField(desc="JSON dict or list of filters, e.g. {\"status\": \"Paid\"}")
+    fields_json: str = dspy.OutputField(desc="JSON list of fields, e.g. [\"name\", \"grand_total\"], or []")
+    order_by: str = dspy.OutputField(desc="e.g. 'creation desc', 'grand_total desc', or ''")
+    limit: str = dspy.OutputField(desc="Number of records to retrieve, default '10'")
+    requires_live_data: str = dspy.OutputField(desc="'True' or 'False'")
+
+
+class DynamicCRUDPlanning(dspy.Signature):
+    """
+    Analyzes natural language instructions to create, update, delete, or modify ERPNext records.
+    Extracts:
+    - operation: 'create', 'update', 'delete', or 'read'
+    - target_doctype: Canonical DocType name (e.g. 'Supplier', 'Customer', 'Item', 'Material Request')
+    - target_docname: Record identifier / name / title for update or delete (or empty for create)
+    - data_json: JSON dictionary of proposed field values to create or update (e.g. {"supplier_name": "Pak Parts", "supplier_group": "Local"})
+    - clarification_needed: 'True' if mandatory info is missing, 'False' if sufficient
+    - clarification_prompt: Question to ask the user if clarification_needed is 'True'
+    """
+    instruction: str = dspy.InputField(desc="The user's natural language command")
+    user_identity: str = dspy.InputField(desc="Authenticated user ID and roles")
+    conversation_history: str = dspy.InputField(desc="Recent conversation turns")
+
+    operation: str = dspy.OutputField(desc="One of: 'create', 'update', 'delete', 'read'")
+    target_doctype: str = dspy.OutputField(desc="Canonical DocType name, e.g. 'Supplier', 'Customer', 'Item'")
+    target_docname: str = dspy.OutputField(desc="Existing document name or identifier, or empty string")
+    data_json: str = dspy.OutputField(desc="JSON dictionary of proposed field values, e.g. {\"supplier_name\": \"Acme\"}")
+    clarification_needed: str = dspy.OutputField(desc="'True' or 'False'")
+    clarification_prompt: str = dspy.OutputField(desc="Conversational prompt asking for missing mandatory fields if any")
+
+
 class ResponseGeneration(dspy.Signature):
     """
     Generates an accurate, natural conversational answer from live ERPNext data.
