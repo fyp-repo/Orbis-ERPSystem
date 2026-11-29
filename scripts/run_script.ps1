@@ -38,6 +38,15 @@ function Run-Step {
     Write-Host "`n>>> Copying $filename into container ..." -ForegroundColor Cyan
     docker cp $localFile "${CONTAINER}:/tmp/${filename}"
 
+    if ($num -eq "32") {
+        $portalHtml = Join-Path $LOCAL_SCRIPTS "orbis.html"
+        if (-not (Test-Path -LiteralPath $portalHtml)) {
+            throw "Could not find maintained portal HTML: $portalHtml"
+        }
+        Write-Host ">>> Copying maintained Orbis portal HTML into container ..." -ForegroundColor Cyan
+        docker cp $portalHtml "${CONTAINER}:/tmp/orbis.html"
+    }
+
     if ($num -eq "27") {
         $dataFile = Join-Path $LOCAL_SCRIPTS "selling_demo_customers_and_quotations.json"
         if (-not (Test-Path -LiteralPath $dataFile)) {

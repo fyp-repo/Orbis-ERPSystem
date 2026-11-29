@@ -408,11 +408,13 @@ async def dictate_email(audio: UploadFile = File(...)):
         }
 
     trimmed = vad_res["trimmed_audio"] if vad_res["has_speech"] else audio_float32
-    stt_res = stt_engine.transcribe(trimmed)
+    # Credential recognition must not inherit the ERP domain prompt: that context can
+    # bias silence or unrelated speech toward plausible account-like text.
+    stt_res = stt_engine.transcribe(trimmed, credential_mode=True)
     raw_spoken = stt_res["text"].strip()
 
     normalized_email = normalize_spoken_email(raw_spoken)
-    is_valid_format = bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", normalized_email)) or normalized_email.casefold() == "administrator"
+    is_valid_format = bool(re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", normalized_email))
 
     spoken_msg = ""
     tts_audio_base64 = None
@@ -616,7 +618,7 @@ async def dictate_credential_character(
         }
 
     trimmed = vad_res["trimmed_audio"] if vad_res["has_speech"] else audio_float32
-    stt_res = stt_engine.transcribe(trimmed)
+    stt_res = stt_engine.transcribe(trimmed, credential_mode=True)
     raw_spoken = (stt_res.get("text") or "").strip()
 
     parsed = parse_character_sequence(raw_spoken, mode=mode, current_value=current_value or "")
@@ -675,7 +677,7 @@ async def dictate_password(audio: UploadFile = File(...)):
         }
 
     trimmed = vad_res["trimmed_audio"] if vad_res["has_speech"] else audio_float32
-    stt_res = stt_engine.transcribe(trimmed)
+    stt_res = stt_engine.transcribe(trimmed, credential_mode=True)
     pwd_raw = (stt_res.get("text") or "").strip()
     # Strip conversational prefixes if any
     pwd_clean = re.sub(r"^(my password is|password is|it is|it's|the password is)\s*", "", pwd_raw, flags=re.IGNORECASE)

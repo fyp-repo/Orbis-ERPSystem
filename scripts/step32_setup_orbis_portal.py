@@ -4136,7 +4136,8 @@ def deploy_portal_files():
 
     html_path = CONTAINER_WWW_DIR / "orbis.html"
     with open(html_path, "w", encoding="utf-8") as f:
-        f.write(ORBIS_HTML_CONTENT)
+        maintained_html = Path("/tmp/orbis.html")
+        f.write(maintained_html.read_text(encoding="utf-8") if maintained_html.exists() else ORBIS_HTML_CONTENT)
     print(f"    [CREATED] {html_path}")
 
     api_path = Path("/home/frappe/frappe-bench/apps/erpnext/erpnext/orbis_api.py")

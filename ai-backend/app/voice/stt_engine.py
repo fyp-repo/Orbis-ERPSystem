@@ -61,7 +61,7 @@ class STTEngine:
             )
         return STTEngine._model
 
-    def transcribe(self, audio_float32: np.ndarray) -> dict:
+    def transcribe(self, audio_float32: np.ndarray, credential_mode: bool = False) -> dict:
         """
         Transcribes 16kHz float32 audio to text using faster-whisper.
         """
@@ -75,7 +75,7 @@ class STTEngine:
             language="en",
             vad_filter=False,  # Already filtered by our VAD
             word_timestamps=False,
-            initial_prompt=(
+            initial_prompt=None if credential_mode else (
                 "Orbis ERP AI voice assistant for Orbis Car Manufacturing. "
                 "Automotive Items: Windshield Glass, Car-Bumper, Steering Wheel, Headlights, Side Mirrors, "
                 "Brake Assembly, Battery Pack, Aluminium Sheet, Rear Window Glass, Side Window Glass. "

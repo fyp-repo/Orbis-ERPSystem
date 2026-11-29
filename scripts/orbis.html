@@ -1958,20 +1958,20 @@
             <span>Sign In to Orbis</span>
           </div>
           <div class="signin-status-indicator" id="signin-status-indicator">
-            <span id="signin-status-text">Listening for email…</span>
+            <span id="signin-status-text">Waiting for sign-in</span>
           </div>
         </div>
       </div>
 
-      <form id="orbis-signin-form" onsubmit="handleManualSignInSubmit(event)">
+      <form id="orbis-signin-form" autocomplete="off" onsubmit="handleManualSignInSubmit(event)">
         <div class="signin-field-group">
           <label for="orbis-signin-email">Email</label>
-          <input type="text" id="orbis-signin-email" class="signin-input" placeholder="e.g. user@orbis.test" autocomplete="off" />
+          <input type="email" id="orbis-signin-email" class="signin-input" placeholder="Email address" autocomplete="off" name="orbis-login-identity" value="" readonly />
         </div>
 
         <div class="signin-field-group">
           <label for="orbis-signin-password">Password</label>
-          <input type="password" id="orbis-signin-password" class="signin-input" placeholder="••••••••••••" autocomplete="off" />
+          <input type="password" id="orbis-signin-password" class="signin-input" placeholder="Password" autocomplete="new-password" name="orbis-login-secret" value="" readonly />
         </div>
 
         <div class="signin-feedback" id="signin-feedback-msg" style="display:none;"></div>
@@ -1983,7 +1983,7 @@
 
         <div class="signin-confirm-actions" id="signin-confirm-actions" style="display:none; gap: 10px; margin-top: 14px;">
           <button type="button" class="btn-primary" id="signin-confirm-yes-btn" onclick="handleConfirmCredentials(true)" style="flex:1; padding: 10px 14px; font-size: 13px; font-weight: 600; border-radius: 8px;">Yes, Sign In</button>
-          <button type="button" class="btn-secondary" id="signin-confirm-change-btn" onclick="handlePromptWhichFieldToChange()" style="flex:1; padding: 10px 14px; font-size: 13px; border-radius: 8px;">Change</button>
+          <button type="button" class="btn-secondary" id="signin-confirm-change-btn" onclick="handlePromptWhichFieldToChange()" style="flex:1; padding: 10px 14px; font-size: 13px; border-radius: 8px;">No, Change Credentials</button>
         </div>
 
         <div class="signin-change-field-actions" id="signin-change-field-actions" style="display:none; gap: 10px; margin-top: 14px;">
@@ -2478,6 +2478,7 @@
     }
 
     function enableManualSignInMode() {
+      endVoiceSignInSession();
       stopOrbisSpeechOnly();
       isManualMode = true;
       voiceLoginPromptStep = 'none';
@@ -2490,6 +2491,9 @@
       const changeFieldActions = document.getElementById('signin-change-field-actions');
       if (changeFieldActions) changeFieldActions.style.display = 'none';
       const emailInput = document.getElementById('orbis-signin-email');
+      if (emailInput) emailInput.readOnly = false;
+      const pwdInput = document.getElementById('orbis-signin-password');
+      if (pwdInput) pwdInput.readOnly = false;
       if (emailInput) emailInput.focus();
     }
 
@@ -2551,6 +2555,7 @@
     // forceReset: when true, always clears fields and resets state (used on page load, refresh, logout).
     // When forceReset is false, this is a soft reset that preserves manual entry values.
     function initSignInState(forceReset = true) {
+      endVoiceSignInSession();
       const emailInput = document.getElementById('orbis-signin-email');
       const pwdInput = document.getElementById('orbis-signin-password');
       if (emailInput) {
@@ -2571,6 +2576,7 @@
       const changeFieldActions = document.getElementById('signin-change-field-actions');
       if (changeFieldActions) changeFieldActions.style.display = 'none';
       isAuthenticating = false;
+      isManualMode = false;
       voiceLoginPromptStep = 'none';
 
       // Do NOT auto-start voice flow on page load/refresh.
@@ -2593,11 +2599,11 @@
       if (changeFieldActions) changeFieldActions.style.display = 'none';
 
       if (emailInput && !emailInput.value.trim()) {
-        await playVoicePromptAudio('Please say your email address.');
+        await playVoicePromptAudio('Please tell me your email address.');
       }
       if (window.__orbisIsAuthenticated || isAuthenticating || isManualMode || voiceLoginPromptStep !== 'email' || !isVoiceSignInSessionActive(_vss)) return;
       // If email already filled (e.g. user typed it), skip to password
-      if (emailInput && emailInput.value.trim() && (emailInput.value.includes('@') || emailInput.value.trim().toLowerCase() === 'administrator')) {
+      if (emailInput && emailInput.value.trim() && emailInput.value.includes('@')) {
         startSequentialVoiceStepPassword();
         return;
       }
@@ -2618,6 +2624,7 @@
         });
         if (resp.ok) {
           const data = await resp.json();
+          if (!isVoiceSignInSessionActive(_vss) || voiceLoginPromptStep !== 'email' || isManualMode) return;
 
           // If no speech detected (silence), do NOT touch field, just re-listen
           if (data.status === 'no_speech') {
@@ -2667,7 +2674,7 @@
       if (pwdInput) pwdInput.focus();
 
       if (pwdInput && !pwdInput.value) {
-        await playVoicePromptAudio('Please say your password.');
+        await playVoicePromptAudio('Please tell me your password.');
       }
       if (window.__orbisIsAuthenticated || isAuthenticating || isManualMode || voiceLoginPromptStep !== 'password' || !isVoiceSignInSessionActive(_vss)) return;
       // If password already filled, skip to confirmation
@@ -2692,6 +2699,7 @@
         });
         if (resp.ok) {
           const data = await resp.json();
+          if (!isVoiceSignInSessionActive(_vss) || voiceLoginPromptStep !== 'password' || isManualMode) return;
 
           // If no speech detected, do NOT touch field, just re-listen
           if (data.status === 'no_speech') {
@@ -2701,8 +2709,8 @@
           }
 
           if (data.password) {
-            if (pwdInput) pwdInput.value = data.password;
-            setSignInStatus('Password entered');
+            if (pwdInput && isVoiceSignInSessionActive(_vss)) pwdInput.value = data.password;
+            setSignInStatus('Password captured');
             // Move to confirmation step
             startSequentialVoiceStepConfirm();
             return;
@@ -2713,7 +2721,7 @@
             return;
           }
         } else {
-          setSignInStatus('Listening for password…');
+          setSignInStatus('Listening for password');
           startSequentialVoiceStepPassword();
           return;
         }
@@ -2728,7 +2736,7 @@
       if (window.__orbisIsAuthenticated || isAuthenticating || isManualMode) return;
       voiceLoginPromptStep = 'confirm';
       const emailVal = (document.getElementById('orbis-signin-email')?.value || '').trim();
-      setSignInStatus('Please confirm credentials: say Yes or Change');
+      setSignInStatus('Confirm your credentials');
       setSignInFeedback('');
 
       // Show the confirm/change buttons
@@ -2737,7 +2745,7 @@
       const changeFieldActions = document.getElementById('signin-change-field-actions');
       if (changeFieldActions) changeFieldActions.style.display = 'none';
 
-      await playVoicePromptAudio(`Your email is ${emailVal}. Are these credentials correct? Say yes to sign in, or say change to modify.`);
+      await playVoicePromptAudio('Are these credentials correct? Would you like me to sign you in?');
       if (window.__orbisIsAuthenticated || isAuthenticating || isManualMode || voiceLoginPromptStep !== 'confirm') return;
 
       // Listen for confirmation intent via microphone
@@ -2756,9 +2764,10 @@
         });
         if (resp.ok) {
           const data = await resp.json();
+          if (voiceLoginPromptStep !== 'confirm' || isManualMode || !document.getElementById('orbis-signin-password')?.value) return;
 
           if (data.status === 'no_speech') {
-            setSignInStatus('Please confirm credentials: say Yes or Change');
+            setSignInStatus('Confirm your credentials');
             startSequentialVoiceStepConfirm();
             return;
           }
@@ -2777,15 +2786,15 @@
             return;
           } else {
             // Unknown intent, re-ask
-            setSignInStatus('Please confirm credentials: say Yes or Change');
-            setSignInFeedback(`I heard "${data.raw_text}". Please say Yes to sign in, or Change to modify.`, true);
+            setSignInStatus('Confirm your credentials');
+            setSignInFeedback('I could not understand. Please say yes to sign in or no to change credentials.', true);
             startSequentialVoiceStepConfirm();
             return;
           }
         }
       } catch (e) {
         console.warn('[Orbis Voice Confirm] Error:', e);
-        setSignInStatus('Please confirm credentials: say Yes or Change');
+        setSignInStatus('Confirm your credentials');
       }
     }
 
@@ -2795,10 +2804,12 @@
       if (confirmActions) confirmActions.style.display = 'none';
       const changeFieldActions = document.getElementById('signin-change-field-actions');
       if (changeFieldActions) changeFieldActions.style.display = 'none';
-      voiceLoginPromptStep = 'none';
-
+      if (voiceLoginPromptStep !== 'confirm' || isAuthenticating) return;
       if (confirmed) {
+        voiceLoginPromptStep = 'authorized';
         handleManualSignInSubmit();
+      } else {
+        voiceLoginPromptStep = 'none';
       }
     }
 
@@ -2809,10 +2820,10 @@
       const changeFieldActions = document.getElementById('signin-change-field-actions');
       if (changeFieldActions) changeFieldActions.style.display = 'flex';
 
-      setSignInStatus('Which field to change: email or password?');
+      setSignInStatus('Updating credentials');
       setSignInFeedback('');
 
-      await playVoicePromptAudio('Which field would you like to change: email or password?');
+      await playVoicePromptAudio('Which credential would you like to change, your email or your password?');
       if (window.__orbisIsAuthenticated || isAuthenticating || isManualMode || voiceLoginPromptStep !== 'which_field') return;
 
       // Listen for field choice
@@ -2831,6 +2842,7 @@
         });
         if (resp.ok) {
           const data = await resp.json();
+          if (voiceLoginPromptStep !== 'which_field' || isManualMode) return;
           if (data.status === 'no_speech') {
             setSignInStatus('Which field to change: email or password?');
             handlePromptWhichFieldToChange();
@@ -2865,10 +2877,22 @@
       if (field === 'email') {
         const emailInput = document.getElementById('orbis-signin-email');
         if (emailInput) emailInput.value = '';
+        if (isManualMode) {
+          voiceLoginPromptStep = 'none';
+          setSignInStatus('Updating email');
+          if (emailInput) emailInput.focus();
+          return;
+        }
         startSequentialVoiceStepEmail();
       } else if (field === 'password') {
         const pwdInput = document.getElementById('orbis-signin-password');
         if (pwdInput) pwdInput.value = '';
+        if (isManualMode) {
+          voiceLoginPromptStep = 'none';
+          setSignInStatus('Updating password');
+          if (pwdInput) pwdInput.focus();
+          return;
+        }
         startSequentialVoiceStepPassword();
       }
     }
@@ -2890,32 +2914,38 @@
     async function handleManualSignInSubmit(event) {
       if (event && event.preventDefault) event.preventDefault();
       if (isAuthenticating) return;
-      isAuthenticating = true;
-      voiceLoginPromptStep = 'none';
-
       const emailInput = document.getElementById('orbis-signin-email');
       const pwdInput = document.getElementById('orbis-signin-password');
-      const submitBtn = document.getElementById('signin-submit-btn');
-      const retryActions = document.getElementById('signin-retry-actions');
-      const retryVoiceBtn = document.getElementById('signin-retry-voice-btn');
-
       const user_id = (emailInput?.value || '').trim();
       const password = pwdInput?.value || '';
 
-      if (!user_id) {
-        setSignInStatus('Sign-in failed. Please try again.', 'error');
-        setSignInFeedback('Please enter your email.', true);
-        if (emailInput) emailInput.focus();
-        isAuthenticating = false;
+      // The single form button starts voice collection only when explicitly requested
+      // by pressing it on an empty, non-manual form. Manual text never starts the mic.
+      if (!isManualMode && !user_id && !password) {
+        startSequentialVoiceStepEmail();
         return;
       }
-      if (!password) {
-        setSignInStatus('Sign-in failed. Please try again.', 'error');
-        setSignInFeedback('Please enter your password.', true);
-        if (pwdInput) pwdInput.focus();
-        isAuthenticating = false;
+      if (!user_id || !password) {
+        setSignInStatus('Waiting for sign-in', 'error');
+        setSignInFeedback(!user_id ? 'Please enter your email.' : 'Please enter your password.', true);
         return;
       }
+      if (voiceLoginPromptStep !== 'authorized') {
+        voiceLoginPromptStep = 'confirm';
+        setSignInStatus('Confirm your credentials');
+        const confirmActions = document.getElementById('signin-confirm-actions');
+        if (confirmActions) confirmActions.style.display = 'flex';
+        const changeActions = document.getElementById('signin-change-field-actions');
+        if (changeActions) changeActions.style.display = 'none';
+        if (isManualMode) return;
+        startSequentialVoiceStepConfirm();
+        return;
+      }
+      isAuthenticating = true;
+      voiceLoginPromptStep = 'none';
+      const submitBtn = document.getElementById('signin-submit-btn');
+      const retryActions = document.getElementById('signin-retry-actions');
+      const retryVoiceBtn = document.getElementById('signin-retry-voice-btn');
 
       if (submitBtn) submitBtn.disabled = true;
       setSignInFeedback('');
@@ -3002,7 +3032,7 @@
       const retryActions = document.getElementById('signin-retry-actions');
       const retryVoiceBtn = document.getElementById('signin-retry-voice-btn');
 
-      setSignInStatus('Verifying voice…', 'processing');
+      setSignInStatus('Listening for your voice');
 
       let voiceBlob = null;
       try {
@@ -3020,6 +3050,7 @@
       }
 
       try {
+        setSignInStatus('Verifying voice', 'processing');
         const vfd = new FormData();
         vfd.append('user_id', credState.user_id);
         if (credState.session_id) {
@@ -3039,8 +3070,8 @@
         if (!vData.is_authenticated || vData.status !== 'authenticated') {
           isAuthenticating = false;
           // Keep authenticated credential step safely available; do not ask for password again!
-          setSignInStatus('Voice not verified. Please try again…', 'error');
-          setSignInFeedback('We could not verify your voice. Please try again.', true);
+          setSignInStatus('Please speak again', 'error');
+          setSignInFeedback('We could not verify your voice. Please speak again.', true);
           if (retryActions) {
             retryActions.style.display = 'flex';
             if (retryVoiceBtn) retryVoiceBtn.style.display = 'inline-block';
@@ -3054,7 +3085,7 @@
         // Authentication & Voice verification fully succeeded!
         setSignInStatus('Signing in…', 'processing');
         await new Promise(r => setTimeout(r, 200));
-        setSignInStatus('Signed in', 'success');
+        setSignInStatus('Signed in successfully', 'success');
 
         activeSessionId = vData.session_id;
         sessionStorage.setItem('activeSessionId', vData.session_id);
@@ -3107,6 +3138,8 @@
 
     async function logoutOrbisSession(event) {
       if (event && event.preventDefault) event.preventDefault();
+      endVoiceSignInSession();
+      isAuthenticating = false;
       stopWakeWordListener();
       stopOrbisSpeechOnly();
 
@@ -5597,6 +5630,8 @@
       });
 
       const emailInput = document.getElementById('orbis-signin-email');
+      // Clear browser-restored form state before any asynchronous session lookup.
+      initSignInState(true);
       if (emailInput) {
         emailInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
@@ -5606,7 +5641,6 @@
               const pwdInput = document.getElementById('orbis-signin-password');
               if (pwdInput && !pwdInput.value) {
                 pwdInput.focus();
-                startSequentialVoiceStepPassword();
               } else {
                 handleManualSignInSubmit();
               }
@@ -5616,6 +5650,15 @@
       }
 
       const pwdInput = document.getElementById('orbis-signin-password');
+      [emailInput, pwdInput].forEach(input => {
+        if (input) input.addEventListener('input', () => {
+          if (voiceLoginPromptStep === 'none' && !isManualMode) {
+            endVoiceSignInSession();
+            isManualMode = true;
+            setSignInStatus('Please enter your email and password');
+          }
+        });
+      });
       if (pwdInput) {
         pwdInput.addEventListener('keydown', (e) => {
           if (e.key === 'Enter') {
@@ -5626,6 +5669,7 @@
       }
 
       window.addEventListener('pageshow', () => {
+        if (!window.__orbisIsAuthenticated) initSignInState(true);
         syncActiveSession();
       });
       await syncActiveSession();
